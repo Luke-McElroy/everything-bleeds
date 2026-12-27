@@ -5,7 +5,10 @@ import { probe } from "./probe.mjs";
 test("pace each public request and preserve expected negative responses", async () => {
   const order = [];
   const response = new Response(null, { status: 401 });
-  const wait = (ms) => order.push(ms);
+  const wait = async (ms) => {
+    await Promise.resolve();
+    order.push(ms);
+  };
   const request = () => {
     order.push("fetch");
     return response;
