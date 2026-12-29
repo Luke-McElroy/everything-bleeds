@@ -16,6 +16,13 @@ concurrency:
 jobs:
   policy-diff:
     name: policy-diff
+    # PR-only: the policy gates changes proposed to main from branches/forks.
+    # Pushes to main are already merged, human-owned content (including the
+    # workflows, scripts and AGENTS.md that the policy forbids in a PR), so
+    # running it on push would always fail on an infrastructure commit.
+    # Required-check semantics are unchanged: branch protection only evaluates
+    # required checks on pull requests.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -29,17 +36,10 @@ jobs:
 
       - name: Check PR change policy
         env:
-          EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            base="$PR_BASE_SHA"
-          else
-            # push to main: compare against the parent commit
-            base="$(git rev-parse HEAD^)"
-          fi
-          bash scripts/check-pr-policy.sh "$base"
+          bash scripts/check-pr-policy.sh "$PR_BASE_SHA"
 
   gate:
     name: gate (${{ matrix.os }})
