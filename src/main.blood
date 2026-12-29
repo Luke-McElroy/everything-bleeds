@@ -1,8 +1,12 @@
 namespace everything_bleeds
 
 // The repository's own CLI:
-//   sync [ROOT]    copy skills/everything-bleeds into plugin/ and directory/
-//   verify [ROOT]  check both copies match skills/everything-bleeds
+//   sync [ROOT]           copy skills/everything-bleeds into plugin/ and directory/
+//   verify [ROOT]         check both copies match skills/everything-bleeds
+//   coverage <unit-dir>   cases.jsonl ids vs tests named "case NN"
+//   diff-cases <old> <new>  list added, removed and changed case ids
+//   record <unit-dir>     run original/record.* twice; check cases.jsonl is stable
+//   gate <unit-dir>       coverage, then blood test, blood check and blood lint
 // ROOT defaults to the current directory. Exit codes: 0 ok, 1 failure, 2 usage.
 // Path and text rules live in copyplan; this file does the filesystem work.
 
@@ -21,10 +25,22 @@ pub fn main() -> u8 {
     }
 }
 
-fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+/// CLI usage, printed on a missing or unknown subcommand. Extends copyplan's
+/// usage line with the unit checker commands.
+fn usage() -> str {
+    let base = copyplan.usage()
+    let prefix = if base.ends_with(">") {
+        base[0..base.len() - 1].clone()
+    } else {
+        base.clone()
+    }
+    "$prefix | coverage <unit-dir> | diff-cases <old> <new> | record <unit-dir> | gate <unit-dir>>"
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
     let args = std.os.args()
     if args.len() == 0 {
-        std.sys.Stdio.eprintln(copyplan.usage())
+        std.sys.Stdio.eprintln(usage())
         return 2
     }
     let command = args[0]
@@ -51,9 +67,51 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 1
             },
         }
+    } else if command == "coverage" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln(usage())
+            return 2
+        }
+        finish(coverage_command(root), "coverage")
+    } else if command == "diff-cases" {
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln(usage())
+            return 2
+        }
+        finish(diff_cases_command(root, args[2]), "diff-cases")
+    } else if command == "record" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln(usage())
+            return 2
+        }
+        finish(record_command(root), "record")
+    } else if command == "gate" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln(usage())
+            return 2
+        }
+        finish(gate_command(root), "gate")
     } else {
-        std.sys.Stdio.eprintln(copyplan.usage())
+        std.sys.Stdio.eprintln(usage())
         2
+    }
+}
+
+/// Turn a checker command's result into an exit code; an unexpected error is
+/// printed as `<label>: <message>` on stderr.
+fn finish(result: Result<bool, str>, label: str) -> u8 needs { std.sys.Stdio } {
+    match result {
+        .Ok(ok) => {
+            if ok {
+                0
+            } else {
+                1
+            }
+        },
+        .Err(message) => {
+            std.sys.Stdio.eprintln("$label: $message")
+            1
+        },
     }
 }
 
@@ -213,4 +271,288 @@ fn verify_tree(root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Fa
         }
     }
     all_match
+}
+
+// --- Unit checker commands: coverage, diff-cases, record, gate. ---
+
+fn out_line(line: str) -> Result<(), str> needs { std.sys.Stdio } {
+    write_text_out("$line\n")
+}
+
+fn write_text_out(text: str) -> Result<(), str> needs { std.sys.Stdio } {
+    try { .Ok(std.sys.Stdio.write_out(text)?) } catch { e => .Err(std.text.show(e)) }
+}
+
+fn read_text_result(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, path: err_path } => .Err(std.text.show(std.sys.IoError { kind: kind, path: err_path })),
+        std.Malformed { at } => .Err(std.text.show(std.Malformed { at: at })),
+    }
+}
+
+fn list_dir_result(path: str) -> Result<Vec<std.sys.DirEntry>, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.list(path)?) } catch { e => .Err(std.text.show(e)) }
+}
+
+fn exists_result(path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.exists(path)?) } catch { e => .Err(std.text.show(e)) }
+}
+
+fn run_result(cmd: std.sys.Command) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    try { .Ok(std.sys.Process.run_status(cmd)?) } catch { e => .Err(std.text.show(e)) }
+}
+
+/// A child command run in `cwd` (the current directory when empty).
+fn command_in(program: str, args: [str], cwd: str) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.in_dir(mut cmd, cwd)
+    cmd
+}
+
+/// A child's exit status as a number; a signal is 128 + its number.
+fn exit_code(status: std.sys.Exit) -> u64 {
+    match status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => 128 + number.to_u64(),
+        .Unknown => 1,
+    }
+}
+
+/// The first non-blank line of `text`, trimmed, or `""` when there is none.
+fn first_line(text: str) -> str {
+    for line in text.lines() {
+        if !line.trim().is_empty() {
+            return line.trim().clone()
+        }
+    }
+    ""
+}
+
+/// The first line of `text` containing `needle`, trimmed, or `.None`.
+fn line_with(text: str, needle: str) -> Option<str> {
+    for line in text.lines() {
+        if line.contains(needle) {
+            return .Some(line.trim().clone())
+        }
+    }
+    .None
+}
+
+/// One detail line for a failed `blood` step: the first stderr line mentioning
+/// `fail`, else the first stdout line mentioning `fail`, else the first
+/// non-blank stderr line, else the first non-blank stdout line. The line is
+/// prefixed with the stream it came from. `.None` when the step said nothing.
+fn failure_detail(stderr: str, stdout: str) -> Option<str> {
+    if line_with(stderr, "fail") is .Some(line) {
+        return .Some("  stderr: $line")
+    }
+    if line_with(stdout, "fail") is .Some(line) {
+        return .Some("  stdout: $line")
+    }
+    let err_first = first_line(stderr)
+    if !err_first.is_empty() {
+        return .Some("  stderr: $err_first")
+    }
+    let out_first = first_line(stdout)
+    if !out_first.is_empty() {
+        return .Some("  stdout: $out_first")
+    }
+    .None
+}
+
+/// Echo a failed child's captured output: stdout to stdout, stderr to stderr.
+fn print_child(stdout: str, stderr: str) -> Result<(), str> needs { std.sys.Stdio } {
+    if !stdout.is_empty() {
+        write_text_out(stdout)?
+        if !stdout.ends_with("\n") {
+            write_text_out("\n")?
+        }
+    }
+    if !stderr.is_empty() {
+        std.sys.Stdio.eprintln(stderr.trim())
+    }
+    .Ok(())
+}
+
+/// Check that every case id in `<unit>/cases.jsonl` has a test named
+/// `case NN` in some `<unit>/src/*_tests.blood` file. Prints each missing id,
+/// then `coverage: X/Y cases`. With `skip_missing` (the `gate` command), a
+/// unit without cases.jsonl is reported as skipped instead of failing; the
+/// standalone `coverage` command treats a missing cases.jsonl as a failure.
+fn coverage_run(unit: str, skip_missing: bool) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
+    let cases_path = copyplan.at(unit, "cases.jsonl")
+    if !exists_result(cases_path)? {
+        if skip_missing {
+            out_line("coverage: skipped (no cases.jsonl)")?
+            return .Ok(true)
+        }
+        std.sys.Stdio.eprintln("coverage: missing $cases_path")
+        return .Ok(false)
+    }
+    let cases_text = read_text_result(cases_path)?
+    let case_ids = cases.ids(cases_text)
+    let total = case_ids.len()
+    let src_dir = copyplan.at(unit, "src")
+    // No *_tests.blood files (or no src/) leaves the test text empty, so every
+    // recorded case is reported missing.
+    let tests_text = ""
+    if exists_result(src_dir)? {
+        let entries = list_dir_result(src_dir)?
+        let names: Vec<str> = []
+        for entry in entries {
+            if entry.name.ends_with("_tests.blood") {
+                names.push(entry.name.clone())
+            }
+        }
+        names.sort()
+        for name in names {
+            let test_path = copyplan.at(src_dir, name)
+            let content = read_text_result(test_path)?
+            tests_text.push(content)
+            tests_text.push("\n")
+        }
+    }
+    let named_tests = cases.test_ids(tests_text)
+    let missing_ids = cases.missing(case_ids, named_tests)
+    let missing_count = missing_ids.len()
+    for id in missing_ids {
+        out_line("missing: case $id")?
+    }
+    let covered = total - missing_count
+    out_line("coverage: $covered/$total cases")?
+    .Ok(missing_count == 0)
+}
+
+fn coverage_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
+    coverage_run(unit, false)
+}
+
+fn diff_cases_command(old_path: str, new_path: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
+    if !exists_result(old_path)? {
+        std.sys.Stdio.eprintln("diff-cases: missing $old_path")
+        return .Ok(false)
+    }
+    if !exists_result(new_path)? {
+        std.sys.Stdio.eprintln("diff-cases: missing $new_path")
+        return .Ok(false)
+    }
+    let old_text = read_text_result(old_path)?
+    let new_text = read_text_result(new_path)?
+    let report: cases.DiffReport = cases.diff(old_text, new_text)
+    let added = report.added.len()
+    let removed = report.removed.len()
+    let changed = report.changed.len()
+    for id in report.added {
+        out_line("added: $id")?
+    }
+    for id in report.removed {
+        out_line("removed: $id")?
+    }
+    for id in report.changed {
+        out_line("changed: $id")?
+    }
+    out_line("diff: $added added, $removed removed, $changed changed")?
+    .Ok(added == 0 && removed == 0 && changed == 0)
+}
+
+/// Run the unit's recorder (`original/record.mjs`, `.py`, `.go` or `.sh`) with
+/// cwd = `<unit>` and a unit-relative script path, so either relative or
+/// absolute unit directories work and the recorder's own path joins resolve
+/// as documented (`sh original/record.sh`, `node original/record.mjs`).
+/// Counts `cases.jsonl` after the first run, runs the recorder a second time,
+/// and reports whether both runs produced byte-identical cases.jsonl.
+fn record_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let original_dir = copyplan.at(unit, "original")
+    let program = ""
+    let recorder_args: Vec<str> = []
+    let found = false
+    if exists_result(copyplan.at(original_dir, "record.mjs"))? {
+        program = "node"
+        recorder_args.push("original/record.mjs")
+        found = true
+    } else if exists_result(copyplan.at(original_dir, "record.py"))? {
+        program = "python3"
+        recorder_args.push("original/record.py")
+        found = true
+    } else if exists_result(copyplan.at(original_dir, "record.go"))? {
+        program = "go"
+        recorder_args.push("run")
+        recorder_args.push("original/record.go")
+        found = true
+    } else if exists_result(copyplan.at(original_dir, "record.sh"))? {
+        program = "sh"
+        recorder_args.push("original/record.sh")
+        found = true
+    }
+    if !found {
+        std.sys.Stdio.eprintln("record: no recorder in $original_dir (looked for record.mjs, record.py, record.go, record.sh)")
+        return .Ok(false)
+    }
+    let cases_path = copyplan.at(unit, "cases.jsonl")
+    let first_cmd = command_in(program, recorder_args, unit)
+    let first = run_result(first_cmd)?
+    if exit_code(first.status) != 0 {
+        print_child(first.stdout, first.stderr)?
+        std.sys.Stdio.eprintln("record: recorder failed")
+        return .Ok(false)
+    }
+    if !exists_result(cases_path)? {
+        std.sys.Stdio.eprintln("record: missing $cases_path")
+        return .Ok(false)
+    }
+    let first_text = read_text_result(cases_path)?
+    let count = cases.count(first_text)
+    let second_cmd = command_in(program, recorder_args, unit)
+    let second = run_result(second_cmd)?
+    if exit_code(second.status) != 0 {
+        print_child(second.stdout, second.stderr)?
+        std.sys.Stdio.eprintln("record: recorder failed")
+        return .Ok(false)
+    }
+    let second_text = read_text_result(cases_path)?
+    let stable = first_text == second_text
+    out_line("recorded: $count cases")?
+    if stable {
+        out_line("stable: yes")?
+    } else {
+        out_line("stable: no")?
+    }
+    .Ok(stable)
+}
+
+/// Coverage, then `blood test`, `blood check` and `blood lint` in `<unit>`.
+/// A missing cases.jsonl is skipped here (root repository has none); any
+/// other coverage gap or nonzero step fails the gate.
+fn gate_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let all_ok = coverage_run(unit, true)?
+    let steps: Vec<str> = ["test", "check", "lint"]
+    for step in steps {
+        let step_args: Vec<str> = [step.clone()]
+        let cmd = command_in("blood", step_args, unit)
+        match run_result(cmd) {
+            .Ok(out) => {
+                let code = exit_code(out.status)
+                if code == 0 {
+                    out_line("ok: blood $step")?
+                } else {
+                    all_ok = false
+                    out_line("FAIL: blood $step (exit $code)")?
+                    if failure_detail(out.stderr, out.stdout) is .Some(detail) {
+                        out_line(detail)?
+                    }
+                }
+            },
+            .Err(message) => {
+                all_ok = false
+                out_line("FAIL: blood $step ($message)")?
+            },
+        }
+    }
+    if all_ok {
+        out_line("gate: pass")?
+    }
+    .Ok(all_ok)
 }

@@ -7,15 +7,23 @@ description: Port or migrate TypeScript/JavaScript, Python, Rust or Go code to B
 
 Port one unit at a time, even when the goal is the whole app. Record what the original does **before**
 writing Blood, treat the recorded cases as the ground truth, and call a unit done only when its gate
-passes: `blood check`, `blood lint` and `blood test`, with one passing test per recorded case.
+passes: `blood check`, `blood lint` and `blood test` (or `everything-bleeds gate <unit-dir>`, which
+runs those plus a one-test-per-case coverage check), with one passing test per recorded case.
 
-**Honest scope of v1.** This skill is instructions and file conventions. It ships no command-line
-tool, server or agent tools of its own: every command in it is the real `blood` CLI. Recording the
-original, writing `cases.jsonl` and `TASK.md`, replaying and approving cases are plain scripts and
-files you write and commit. Blood is **pre-alpha** (`blood guide`, `blood --version`; no back-compat
-before 1.0, crypto and TLS packages unaudited): a compiler or `std` gap is reported to the user,
-never hidden by weakening a case. If `blood` is not on `PATH`, install Blood from its releases and
-check `blood --version`.
+**Honest scope of v1.** This skill is instructions and file conventions, plus one small checker
+CLI, `everything-bleeds`, built from this repository (a Blood package at its root). The checker
+works on the `cases.jsonl` convention this skill defines: `record <unit>` runs the original's
+recorder twice and reports how many cases it wrote and whether they were stable, `coverage <unit>`
+lists recorded ids with no matching `case NN` test, `diff-cases <old> <new>` shows ids added,
+removed or changed between two recordings, and `gate <unit>` runs coverage plus `blood test`,
+`blood check` and `blood lint` in one command. It is optional: if the tool is not built or on
+`PATH`, the same steps are plain scripts, files and `blood` commands you run yourself (both
+fallbacks are given below). The checker is not a fuzzer, shadow proxy, MCP server or agent tool
+server; recording the original, writing `cases.jsonl` and `TASK.md`, and approving cases are
+still scripts and files you write and commit. Blood is **pre-alpha** (`blood guide`,
+`blood --version`; no back-compat before 1.0, crypto and TLS packages unaudited): a compiler or
+`std` gap is reported to the user, never hidden by weakening a case. If `blood` is not on `PATH`,
+install Blood from its releases and check `blood --version`.
 
 **Whole app to a pure Blood app** (the user wants the app rewritten in Blood, with the original kept
 only as reference): read [whole-app.md](whole-app.md) first and follow it. It grills the user on the
@@ -38,8 +46,10 @@ v1: use the general loop and say the trap coverage is thin.
 0. profile (speed goal only)   which unit is hot, and is a port worth it
 1. analyze, then stop          plan in the source language; user approves first unit + end state
 2. record, then port           original/record.<ext> -> cases.jsonl + TASK.md; port src/<unit>.blood
+                               (everything-bleeds record <unit> runs the recorder)
 3. check                       blood test (one test per case id); bench if hot; gate =
                                blood check + blood lint + blood test (+ blood build)
+                               (everything-bleeds gate <unit> runs coverage + the three verbs)
 4. cut over                    the user's call; the original stays as reference until they say so
 ```
 
@@ -84,8 +94,12 @@ writing any code:
 
 ### 2a. Record the original: the ground truth
 
-There is no `record` command. You write the recorder, and it is the only thing that writes
-`cases.jsonl`. A unit directory mirrors [examples/hello/](../../examples/hello/):
+You write the recorder, and it is the only thing that writes `cases.jsonl`. To run it, prefer the
+checker when the tool built from this repository is on `PATH`: `everything-bleeds record <unit-dir>`
+runs `original/record.<ext>` twice, prints the case count and whether both runs matched, and
+exits 1 if the recorder fails or the two runs differ. Without the tool, run the recorder with the
+source language's runtime yourself (below). A unit directory mirrors
+[examples/hello/](../../examples/hello/):
 
 ```text
 <unit-dir>/
@@ -111,10 +125,14 @@ What to record:
 - IDs are stable ("01", "02", ...). Never renumber or delete an existing id without the user's
   approval: that changes the recording. Adding a case means adding its input to the recorder and
   running it again.
-- Run the recorder with the source language's runtime (`node original/record.mjs`,
-  `python3 original/record.py`, `go run original/record.go`, `cargo run --bin record`). Run it
-  twice and diff: an input whose original answer is not stable (clock, randomness, hash order) is
-  not a case until the recorder pins it (fixed clock, fixed seed) or drops it.
+- Run the recorder with `everything-bleeds record <unit-dir>`, or without the tool with the
+  source language's runtime (`node original/record.mjs`, `python3 original/record.py`,
+  `go run original/record.go`, `cargo run --bin record`). Either way it runs twice and the two
+  runs are compared: an input whose original answer is not stable (clock, randomness, hash order)
+  is not a case until the recorder pins it (fixed clock, fixed seed) or drops it. With the tool,
+  a `stable: no` line means the two runs wrote different `cases.jsonl`; fix the recorder before
+  porting. To see what changed after re-recording, `everything-bleeds diff-cases <old> <new>`
+  lists added, removed and changed ids and exits 1 if any changed.
 - Made-up values only, addresses at `example.com`. Never record real secrets or personal data.
 - If the original has tests, their inputs are your starting cases; the recorder becomes the
   characterization suite. Commit the recorder and `cases.jsonl`.
@@ -192,12 +210,19 @@ Blood idioms to write (see `blood guide` and the Blood skill beside this one):
 ```sh
 cd <unit-dir>
 blood test                        # inner loop: one test per recorded case
-blood check                       # gate
-blood lint                        # gate
+everything-bleeds gate .          # gate: coverage + blood test + blood check + blood lint
+blood check                       # gate (when not using the checker)
+blood lint                        # gate (when not using the checker)
 blood build -o <out>              # end state cli: gate
 blood bench -k <unit>             # speed goal: the port on its own
 blood profile <entry> --alloc     # where a slow port spends its time
 ```
+
+`everything-bleeds gate <unit-dir>` is the one-command gate when the checker tool is built and on
+`PATH`: it checks that every `cases.jsonl` id has a `case NN` test (`coverage: X/Y cases`), then
+runs `blood test`, `blood check` and `blood lint`, and exits 1 on any failure. It does not build:
+run `blood build` yourself for a `cli` end state. `everything-bleeds coverage <unit-dir>` alone
+prints the missing ids and `coverage: X/Y cases`, exiting 1 if any recorded id has no test.
 
 - Inner loop: edit, run `blood test` (skip `check` and `lint` until the end; checks what the
   selected tests reach). `blood test` exits `2` on zero matches: a run that selected no test is a
@@ -210,11 +235,14 @@ blood profile <entry> --alloc     # where a slow port spends its time
   `blood profile` for a whole entry) on the same inputs, same machine, more than once. Include the
   cost of starting the executable. Report numbers as measured on this machine. Do not claim a
   speedup you did not measure, and do not ship a port that makes callers slower without saying so.
-- **Gate** (once the inner loop is green): `blood check` + `blood lint` + `blood test`, plus
-  `blood build` for a `cli` end state. `check` must pass with no errors; `lint` with no warnings
-  (`blood lint --fix` is fine for style, never to change behavior); every recorded case passes;
-  every export is `pub` and named for the caller; no `todo!`/`unimplemented!`; no FFI without its
-  reason. Report the exact commands you ran and their result.
+- **Gate** (once the inner loop is green): `everything-bleeds gate <unit-dir>` (coverage +
+  `blood test` + `blood check` + `blood lint`), plus `blood build` for a `cli` end state; without
+  the checker tool, run `blood check` + `blood lint` + `blood test` and check coverage yourself
+  (every `cases.jsonl` id has a `case NN` test) so the verdict is the same. `check` must pass with
+  no errors; `lint` with no warnings (`blood lint --fix` is fine for style, never to change
+  behavior); every recorded case passes; every export is `pub` and named for the caller; no
+  `todo!`/`unimplemented!`; no FFI without its reason. Report the exact commands you ran and their
+  result.
 - **Review before done.** Before you call a unit done, have a fresh agent that has not seen your
   reasoning review the original, `src/<unit>.blood`, the rules and the test output, and ask what
   the port does differently from the original that no case checks:
@@ -225,8 +253,9 @@ blood profile <entry> --alloc     # where a slow port spends its time
 ## 3b. Find new cases: a separate lane
 
 Fixing and finding are two lanes. While fixing, work only on the failing cases. Finding is its own
-step after tests pass, or another agent's job: add inputs to the recorder, run it, and diff
-`cases.jsonl`; every new case goes back to the fixing lane. An input added by hand becomes a case
+step after tests pass, or another agent's job: add inputs to the recorder, run it
+(`everything-bleeds record <unit-dir>`), and diff `cases.jsonl` (`everything-bleeds diff-cases
+<old> <new>` or `diff` on the saved copy); every new case goes back to the fixing lane. An input added by hand becomes a case
 only when the original answers it the same way twice and the port differs. Aim at the gaps `TASK.md`
 lists: bad input, bounds, unicode, structured arguments. No fuzzer ships in v1; if you want one,
 write it into the recorder (inputs drawn from a fixed seed, re-runnable) so new cases are
@@ -258,7 +287,8 @@ such as integers beyond `u64`). Report gaps, not a way around them.
 Then report to the user, and **wait for their go-ahead before the next unit**:
 
 - what changed (files, functions, recorded case count),
-- gate results (`blood check`, `blood lint`, `blood test`) and any `bench` numbers,
+- gate results (`everything-bleeds gate <unit-dir>`, or `blood check`, `blood lint`, `blood test`
+  run directly) and any `bench` numbers,
 - behavior differences, gaps and risks left,
 - what is left in the plan.
 
@@ -272,10 +302,13 @@ an API, and consult the Blood skill's references for diagnostics.
 
 ## What v1 does not do
 
-- No packaged command of its own, no automatic recorder, no fuzzer, no shadow proxy, no MCP server.
-  Do not invent one; the files and scripts described here are yours to write and commit.
+- The checker CLI covers `record`, `coverage`, `diff-cases` and `gate` for the `cases.jsonl`
+  convention only. It is not a fuzzer, not a shadow proxy, not an MCP or agent tool server, and it
+  does not write recorders, cases, `TASK.md` or ports for you: those are files and scripts you
+  write and commit. No automatic bridge from the original's runtime into Blood.
 - No `bench` comparison against the original: time the original with its runtime and the port with
-  `blood bench`/`blood profile`, and say what was measured.
+  `blood bench`/`blood profile`, and say what was measured. The checker does not time or compare
+  benchmarks.
 - No app-level record/replay commands: [whole-app.md](whole-app.md) defines `record.sh`/`replay.sh`
   harnesses you write.
 - Language trap files exist for TypeScript/JavaScript, Python, Rust and Go only.

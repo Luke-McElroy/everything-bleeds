@@ -13,24 +13,31 @@ Everything Bleeds is a skill for coding agents: it records what a program does, 
 [Blood](https://github.com/anomalyco/blood), and checks the port against that recording.
 Blood is *a stupidly fast language for building anything* ([blood-lang.org](https://blood-lang.org)).
 Everything Bleeds is the loop [rust-anything](https://github.com/erkamyaman/rust-anything) runs
-for Rust, pointed at Blood. Anything you port, bleeds into Blood.
+for Rust, pointed at Blood. It also gives that loop to other codebases: a small Blood checker CLI
+runs a unit's recorder, checks every recorded case has a test, diffs re-recordings and gates the
+port in one command. Anything you port, bleeds into Blood.
 
 The repository is written in Blood too: it ships a small Blood CLI, `everything-bleeds`, that
-keeps the skill's generated copies in sync (`sync`) and checks them (`verify`). The sync port is
-itself a port, checked against recorded cases in `tools/sync/cases.jsonl`.
+keeps the skill's generated copies in sync (`sync`), checks them (`verify`), and gives the porting
+loop a checker of its own (`record`, `coverage`, `diff-cases`, `gate`) for the `cases.jsonl`
+convention. The sync port is itself a port, checked against recorded cases in
+`tools/sync/cases.jsonl`.
 
 > **Pre-alpha, and honest about it.** Blood is pre-alpha: no back-compat before 1.0, and parts of
 > its crypto and TLS (`std.crypto`, `std.hash`, `pkg/tls`, `pkg/jwt` and friends) are
 > unaudited. Everything Bleeds is a skill and these docs, plus one small Blood CLI of its own for
-> `sync` and `verify`; there is no npm package and no MCP server. The porting loop drives Blood's
-> own commands. Do not use it to ship tokens or TLS-terminating services.
+> `sync`, `verify` and the case checker; there is no npm package and no MCP server. The porting
+> loop still drives Blood's own commands, and the checker is optional. Do not use it to ship
+> tokens or TLS-terminating services.
 
 [Install](#install) · [Is Blood worth it?](#is-blood-worth-it) · [Try it](#try-it) · [Where should I start?](#where-should-i-start) · [Results](#results) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [How it works](docs/how-it-works.md)
 
 ## Install
 
 Everything Bleeds needs two things: the Blood toolchain and the skill folder. Nothing else.
-Building the repository's own `everything-bleeds` CLI is only needed to work on this repo; see
+Building the repository's own `everything-bleeds` CLI is optional: it adds the checker commands
+(`record`, `coverage`, `diff-cases`, `gate`), which work on any unit directory; without it the
+loop runs on the recorder and Blood's own commands. See
 [Building the tool](docs/install.md#building-the-tool).
 
 **1. Install Blood** (macOS 15+ arm64, Linux x86-64-v3 or Linux arm64; Clang 16+ to compile).
@@ -98,6 +105,24 @@ ok: built hello.main -> hello
 total=10 page=2 per_page=3 -> start=3 end=6 pages=4
 ```
 
+With the `everything-bleeds` checker on `PATH` (built from this repository, see
+[Building the tool](docs/install.md#building-the-tool)), the same loop runs in two commands:
+
+```sh
+everything-bleeds record .   # runs original/record.mjs twice and compares
+everything-bleeds gate .     # coverage + blood test + blood check + blood lint
+```
+
+```text
+recorded: 12 cases
+stable: yes
+coverage: 12/12 cases
+gate: pass
+```
+
+`gate` also prints the output of `blood test`, `blood check` and `blood lint`; `gate: pass` is its
+final line, and it exits 1 on any failure.
+
 ### Catch a mistake in the port
 
 Delete the clamp on `start` in [`src/pages.blood`](examples/hello/src/pages.blood):
@@ -139,6 +164,7 @@ case, then run Blood's commands until the verdict is green or the disagreement i
 | What does a Blood function or package do? | `blood show --docs <sym>`, `blood guide <topic>`. |
 | How do I keep my agent from faking a pass? | [Never loosen a verdict](docs/how-it-works.md#never-loosen-a-verdict). |
 | Can I add a library instead of writing it? | `blood pkg add <name>` for one of Blood's existing packages. |
+| How do I gate a unit in one command? | `everything-bleeds gate <unit-dir>` (coverage + `blood test` + `blood check` + `blood lint`), after building the checker and putting it on `PATH`. |
 | How does this repo keep the skill copies in sync? | `scripts/sync.sh`, or build the root package (`blood build -o everything-bleeds .`) and run `./everything-bleeds sync` or `./everything-bleeds verify`. |
 
 ## Why
@@ -155,7 +181,7 @@ exactly that reason. The loop then has an answer that does not depend on the imp
 memory:
 
 ```
-record ──> port ──> blood test ──> blood check + blood lint ──> blood build ──> blood bench
+record ──> port ──> blood test ──> gate: coverage + check + lint ──> blood build ──> blood bench
 ```
 
 [How it works](docs/how-it-works.md) walks the loop, what each command decides and what it
@@ -188,8 +214,10 @@ case, and run Blood's commands until they pass. `blood check` and `blood lint` a
 4. **One test per case, named by id.** A missing test is visible; a failing test names the case.
 5. **Port effects honestly.** Use `fails` for the errors the original throws, `needs` for what
    the code requires (`std.sys.Stdio`, ...), and keep the recorded error message reachable.
-6. **Run the three commands.** `blood test`, `blood check`, `blood lint`. The verdict is their
-   output, not the agent's summary.
+6. **Run the gate.** `everything-bleeds gate <unit-dir>` covers `blood test`, `blood check`,
+   `blood lint` and one-test-per-case coverage in one command; without the tool, run the three
+   `blood` commands and check coverage yourself. The verdict is their output, not the agent's
+   summary.
 7. **Report gaps.** Inputs you could not record or could not represent go in `TASK.md` and the
    final report (the example notes that values beyond `u64` are not recorded).
 8. **Measure separately.** `blood bench` before calling it faster; correctness has nothing to
@@ -203,7 +231,7 @@ The loop runs one unit at a time inside a larger program: keep the original runn
 task and recording for each unit, port and verify it, then switch the entry point and rerun
 the previous units' tests. For a CLI or server the units are the subcommands or handlers you
 can exercise without a network. There is no shadow proxy, HTTP capture or front-door tool in
-this repository; the check is the recorded cases and Blood's commands. See
+this repository; the check is the recorded cases, the checker CLI and Blood's commands. See
 [`skills/everything-bleeds/whole-app.md`](skills/everything-bleeds/whole-app.md).
 
 **Only have the original program?** That is the normal case. Write the recording script so it
@@ -233,8 +261,9 @@ Language notes live in [`skills/everything-bleeds/languages/`](skills/everything
 
 ## Commands
 
-The porting loop is not a CLI: it runs on Blood's own commands, and the skill decides when to run
-them and what to check. `blood --help` is the full list.
+The porting loop runs on Blood's own commands, with the repository's small checker CLI for the
+`cases.jsonl` steps; the skill decides when to run them and what to check. `blood --help` is the
+full list of Blood's commands.
 
 The repository's own tool is `everything-bleeds`, built from the root Blood package:
 
@@ -245,6 +274,16 @@ blood build -o everything-bleeds .
 scripts/sync.sh              # shim that calls the Blood tool
 ```
 
+Build the binary once from a checkout of this repository and put it on `PATH`; the same binary
+checks a unit directory in any repository you are porting (`examples/hello` is a sample `<unit-dir>`):
+
+| Command | What it does | Output |
+| --- | --- | --- |
+| `everything-bleeds record <unit-dir>` | Runs `original/record.{mjs,py,go,sh}` twice and compares the two runs. Exits 1 if the recorder fails or the runs differ. | `recorded: N cases`, then `stable: yes` or `stable: no` |
+| `everything-bleeds coverage <unit-dir>` | Checks every id in `cases.jsonl` has a `case NN` test in `src/*_tests.blood`. Exits 1 if any is missing. | each missing id, then `coverage: X/Y cases` |
+| `everything-bleeds diff-cases <old> <new>` | Compares two recordings by id: added, removed and changed cases. Exits 1 if anything differs. | the added, removed and changed ids |
+| `everything-bleeds gate <unit-dir>` | Runs coverage, then `blood test`, `blood check` and `blood lint` in one command. Exits 1 on any failure. | each step's output, then `gate: pass` |
+
 These are Blood's commands:
 
 | Loop step | Command | What it does |
@@ -252,7 +291,7 @@ These are Blood's commands:
 | Learn Blood | `blood guide [topic]` | Offline cards: overview, `std`, `language`, `effects`, `testing`, `perf`, `packages`, `traps`. |
 | Inspect and find | `blood map [--outline]`, `blood show [--docs \| --sig] <sym>` | Structure of a package and docs or signatures of one symbol. |
 | Profile | `blood profile <entry>` | Where a Blood build spends its time; `--alloc`, `--lines`, `--callers`, `--compare`. |
-| Record the original | your runtime, e.g. `node original/record.mjs` | Runs the original on chosen inputs and writes `cases.jsonl`. Not a Blood command. |
+| Record the original | `everything-bleeds record <unit-dir>`, or your runtime, e.g. `node original/record.mjs` | Runs the original on chosen inputs and writes `cases.jsonl`. Not a Blood command. |
 | Test | `blood test` (`-k`, `--list`, `--seed`, `--fuzz`, `--replay`, `--show-output`) | Runs sibling `*_tests.blood` and the code they reach. The main verification step; exits `2` on zero matches. |
 | Check | `blood check` | Compiler and effect checks: types, `needs`/`fails`, ownership. |
 | Lint | `blood lint` (preview fixes: `blood lint --fix --dry-run`) | Style, naming, dead code. |

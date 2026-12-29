@@ -1,0 +1,169 @@
+namespace everything_bleeds.cases
+
+// Pure cases.jsonl logic: count recorded cases, read their ids, read the
+// case ids named by tests, report the cases a test suite does not cover, and
+// classify a re-recording as added, removed or changed lines. No filesystem
+// calls live here so every rule is testable without a host.
+
+/// Search `s` for `needle`, returning `.None` instead of failing `NotFound`.
+priv fn find_opt(s: str, needle: str) -> Option<u64> {
+    let found = try { .Some(s.find(needle)?) } catch { std.NotFound {} => .None }
+    found
+}
+
+/// Search `s` for `needle` from byte offset `from`, `.None` when absent.
+priv fn find_from_opt(s: str, needle: str, from: u64) -> Option<u64> {
+    let found = try { .Some(s.find_from(needle, from)?) } catch { std.NotFound {} => .None }
+    found
+}
+
+/// Whether a byte is an ASCII decimal digit.
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+/// Whether `xs` contains `want`.
+priv fn has(xs: [str], want: str) -> bool {
+    let found: bool = false
+    for x in xs {
+        if x == want {
+            found = true
+        }
+    }
+    found
+}
+
+/// Non-empty lines of `text` (lines that are empty or only whitespace are
+/// skipped).
+pub fn count(text: str) -> u64 {
+    let n: u64 = 0
+    for line in text.lines() {
+        if !line.trim().is_empty() {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The value of `"id":"..."` on a JSONL line, or `.None` when the line has no
+/// id key or the value is unterminated.
+pub fn id_of_line(line: str) -> Option<str> {
+    let marker = r#""id":""#
+    let quote = "\""
+    match find_opt(line, marker) {
+        .None => .None
+        .Some(start) => {
+            let value_start = start + marker.len()
+            match find_from_opt(line, quote, value_start) {
+                .None => .None
+                .Some(end) => .Some(line[value_start..end].clone())
+            }
+        }
+    }
+}
+
+/// The `"id":"NN"` values of every line that has one, in file order; lines
+/// without an id are skipped.
+pub fn ids(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if id_of_line(line) is .Some(id) {
+            out.push(id)
+        }
+    }
+    out
+}
+
+/// The ids named by `test "case NN: ..."` test names, in order. Each
+/// occurrence of `case ` followed by one or more digits yields those digits;
+/// occurrences without a following digit are ignored.
+pub fn test_ids(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let needle = "case "
+    let from: u64 = 0
+    while from < text.len() {
+        match find_from_opt(text, needle, from) {
+            .None => {
+                from = text.len()
+            }
+            .Some(pos) => {
+                let start = pos + needle.len()
+                let end = start
+                while end < text.len() && is_digit(text.byte(end)) {
+                    end += 1
+                }
+                if end > start {
+                    out.push(text[start..end].clone())
+                }
+                from = end
+            }
+        }
+    }
+    out
+}
+
+/// The case ids `case_ids` that no test in `test_ids` names, in the order
+/// they appear in `case_ids`.
+pub fn missing(case_ids: Vec<str>, test_ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in case_ids {
+        if !has(test_ids, id) {
+            out.push(id.clone())
+        }
+    }
+    out
+}
+
+/// How a re-recording differs from the previous cases.jsonl: ids only in the
+/// new file, ids only in the old file, and ids present in both whose trimmed
+/// line text differs. Each list is sorted.
+@derive(Eq, Show)
+pub struct DiffReport {
+    pub added: Vec<str>
+    pub removed: Vec<str>
+    pub changed: Vec<str>
+}
+
+/// Index the trimmed line text by id; lines without an id are ignored. When
+/// an id repeats, the last line wins.
+priv fn by_id(text: str) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    for line in text.lines() {
+        if id_of_line(line) is .Some(id) {
+            m.insert(id, line.trim().clone())
+        }
+    }
+    m
+}
+
+/// Classify the difference between an old and a new cases.jsonl by id.
+pub fn diff(old_text: str, new_text: str) -> DiffReport {
+    let old_lines = by_id(old_text)
+    let new_lines = by_id(new_text)
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    let changed: Vec<str> = []
+    for id in new_lines.keys_view() {
+        if old_lines.lookup(id) is .None {
+            added.push(id.clone())
+        }
+    }
+    for id in new_lines.keys_view() {
+        if old_lines.lookup(id) is .Some(old_line) {
+            if new_lines.lookup(id) is .Some(new_line) {
+                if old_line != new_line {
+                    changed.push(id.clone())
+                }
+            }
+        }
+    }
+    for id in old_lines.keys_view() {
+        if new_lines.lookup(id) is .None {
+            removed.push(id.clone())
+        }
+    }
+    added.sort()
+    removed.sort()
+    changed.sort()
+    DiffReport { added, removed, changed }
+}

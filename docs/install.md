@@ -3,7 +3,9 @@
 To use the Everything Bleeds skill and docs, there are two things to set up: the
 [Blood](https://github.com/anomalyco/blood) toolchain, and the skill for your coding agent. There
 is no npm package and no MCP server. The repository also ships a small Blood CLI,
-`everything-bleeds`, built from the root package; you only need it to work on this repository (see
+`everything-bleeds`, built from the root package. It is optional: build it once and put it on
+`PATH` to get the checker commands (`record`, `coverage`, `diff-cases`, `gate`) in any repository
+you are porting, and to run this repository's own `sync`/`verify` (see
 [Building the tool](#building-the-tool)). Back to the [README](../README.md).
 
 ## Install Blood
@@ -118,7 +120,8 @@ commands). The skill is working when the agent:
 1. reads `original/`, `cases.jsonl` and `examples/hello/TASK.md` before editing anything;
 2. edits only the Blood files (`src/pages.blood`, `src/pages_tests.blood`) — not `cases.jsonl`
    and not `original/`;
-3. finishes by running `blood test`, `blood check` and `blood lint` and quoting the output.
+3. finishes by running `everything-bleeds gate .` (or `blood test`, `blood check` and `blood lint`)
+   and quoting the output.
 
 ## Update or remove
 
@@ -131,7 +134,7 @@ commands). The skill is working when the agent:
 ## Building the tool
 
 The repository's own tool is the root Blood package (`package.blood`, `src/main.blood`). Build it
-with the Blood toolchain and Clang 16+ you already installed above:
+with the Blood toolchain and Clang 16+ you already installed above, from the repository root:
 
 ```sh
 blood build -o everything-bleeds .
@@ -139,9 +142,32 @@ blood build -o everything-bleeds .
 ./everything-bleeds verify   # check the generated copies match skills/
 ```
 
-`scripts/sync.sh` is a shim that calls the Blood tool, so the old command keeps working. The
-original shell behavior is recorded in `tools/sync/` (`original/` and `cases.jsonl`); the Blood
-port is tested against those cases.
+`sync` and `verify` act on this repository's generated copies. `scripts/sync.sh` is a shim that
+calls the Blood tool, so the old command keeps working. The original shell behavior is recorded in
+`tools/sync/` (`original/` and `cases.jsonl`); the Blood port is tested against those cases.
+
+The same binary carries the case checker. Build it once here and put it on `PATH`:
+
+```sh
+cd everything-bleeds
+blood build -o everything-bleeds .
+export PATH="$PWD:$PATH"       # or copy everything-bleeds into a directory already on PATH
+```
+
+Then, in any repository you are porting to Blood, run the checker against the unit directory
+named in `TASK.md` (the conventions are in
+[`skills/everything-bleeds/SKILL.md`](../skills/everything-bleeds/SKILL.md)):
+
+```sh
+everything-bleeds record  <unit-dir>   # run original/record.<ext> twice; recorded: N cases, stable: yes|no
+everything-bleeds coverage <unit-dir>  # every cases.jsonl id has a case NN test; coverage: X/Y cases
+everything-bleeds gate    <unit-dir>   # coverage + blood test + blood check + blood lint; gate: pass
+everything-bleeds diff-cases <old> <new>  # added, removed, changed case ids between recordings
+```
+
+`everything-bleeds gate <unit-dir>` exits 1 on any failure; `record` and `coverage` too. Building
+the tool is not required: without it, run the recorder with its own runtime and run the `blood`
+commands directly. Only `sync`, `verify` and `scripts/sync.sh` need this repository's checkout.
 
 ## Working on this repository
 
@@ -149,10 +175,14 @@ After editing anything under `skills/`, run `scripts/sync.sh` (or `./everything-
 the plugin and directory copies match. Never edit `plugin/` or `directory/` by hand, and never
 edit `cases.jsonl` (`examples/hello/cases.jsonl` or `tools/sync/cases.jsonl`) by hand.
 
-Before finishing a change, run the root gate and the example's checks:
+Before finishing a change, run the root gate and the example's checks. With the checker built,
+each gate is one command; the `blood` verbs remain the fallback:
 
 ```sh
 blood build -o everything-bleeds .
+./everything-bleeds gate .                 # root package: coverage + test + check + lint
+./everything-bleeds gate examples/hello    # worked example
+# fallback, same checks:
 blood test && blood check && blood lint
 cd examples/hello
 blood test && blood check && blood lint

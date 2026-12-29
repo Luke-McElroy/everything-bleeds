@@ -1,0 +1,163 @@
+namespace everything_bleeds.cases
+
+// Pure-logic tests for the cases.jsonl helpers, on synthetic strings shaped
+// like examples/hello/cases.jsonl and src/pages_tests.blood.
+
+test "count counts non-empty lines and skips blank ones" {
+    let text = "a\n\nb\n   \nc\n\n"
+    assert count(text) == 3
+}
+
+test "count of empty or blank-only text is zero" {
+    assert count("") == 0
+    assert count("\n\n") == 0
+    assert count("   \n\t\n") == 0
+}
+
+test "ids reads real-shaped JSONL lines in file order" {
+    let text = r#"{"id":"01","fn":"page_window","args":[10,1,3],"ok":{"start":0,"end":3,"pages":4},"note":"first page"}
+{"id":"02","fn":"page_window","args":[10,2,3],"ok":{"start":3,"end":6,"pages":4},"note":"middle page"}
+"#
+    let got = ids(text)
+    assert got.len() == 2
+    assert got.get(0)? == "01"
+    assert got.get(1)? == "02"
+}
+
+test "ids keeps ids of error cases and skips lines without an id" {
+    let text = r#"{"id":"05","fn":"page_window","args":[10,0,3],"error":"RangeError: page must be >= 1","note":"page below one throws"}
+{"fn":"page_window","ok":true}
+{"id":"09","fn":"page_window","args":[10,1,0],"error":"RangeError: perPage must be positive","note":"perPage zero throws"}
+"#
+    let got = ids(text)
+    assert got.len() == 2
+    assert got.get(0)? == "05"
+    assert got.get(1)? == "09"
+}
+
+test "ids of empty text is empty" {
+    assert ids("").len() == 0
+    assert ids("{\"fn\":\"x\"}\n").len() == 0
+}
+
+test "id_of_line returns the id value" {
+    let got = id_of_line(r#"{"id":"07","fn":"page_window","ok":true}"#)
+    assert got.is_some()
+    assert (got ?? "") == "07"
+}
+
+test "id_of_line finds an id that is the only field" {
+    let got = id_of_line(r#"{"id":"12"}"#)
+    assert (got ?? "") == "12"
+}
+
+test "id_of_line is none without an id key" {
+    assert id_of_line("").is_none()
+    assert id_of_line(r#"{"fn":"page_window","ok":true}"#).is_none()
+    assert id_of_line("no id here").is_none()
+}
+
+test "id_of_line is none when the value is unterminated" {
+    assert id_of_line(r#"{"id":"07"#).is_none()
+}
+
+test "test_ids reads case ids from sample test source" {
+    let src = r#"test "case 01: first page" {
+    assert page_window(10, 1, 3)? == PageWindow { start: 0, end: 3, pages: 4 }
+}
+
+test "case 02: middle page" {
+    assert page_window(10, 2, 3)? == PageWindow { start: 3, end: 6, pages: 4 }
+}
+
+test "case 12: page two of a full first page" {
+    assert page_window(100, 2, 100)? == PageWindow { start: 100, end: 100, pages: 1 }
+}
+"#
+    let got = test_ids(src)
+    assert got.len() == 3
+    assert got.get(0)? == "01"
+    assert got.get(1)? == "02"
+    assert got.get(2)? == "12"
+}
+
+test "test_ids ignores case without digits and text without a marker" {
+    assert test_ids("test \"case study\" {}").len() == 0
+    assert test_ids("test \"case \" {}").len() == 0
+    assert test_ids("test \"case\"").len() == 0
+    assert test_ids("test \"first page\"").len() == 0
+}
+
+test "test_ids of empty text is empty" {
+    assert test_ids("").len() == 0
+}
+
+test "missing lists only the case ids no test names, in order" {
+    let got = missing(["01", "02", "03", "04"], ["01", "03"])
+    assert got.len() == 2
+    assert got.get(0)? == "02"
+    assert got.get(1)? == "04"
+}
+
+test "missing is empty when every case has a test or there are no cases" {
+    assert missing(["01", "02"], ["02", "01"]).len() == 0
+    assert missing([], ["01"]).len() == 0
+}
+
+test "diff reports added, removed and changed ids" {
+    let old_text = r#"{"id":"01","v":1}
+{"id":"02","v":2}
+{"id":"03","v":3}
+"#
+    let new_text = r#"{"id":"01","v":1}
+{"id":"02","v":20}
+{"id":"04","v":4}
+"#
+    let got = diff(old_text, new_text)
+    assert got == DiffReport { added: ["04"], removed: ["03"], changed: ["02"] }
+}
+
+test "diff of identical text is empty" {
+    let text = r#"{"id":"01","v":1}
+{"id":"02","v":2}
+"#
+    assert diff(text, text) == DiffReport { added: [], removed: [], changed: [] }
+}
+
+test "diff ignores surrounding whitespace and line order" {
+    let old_text = "{\"id\":\"01\",\"v\":1}\n{\"id\":\"02\",\"v\":2}\n"
+    let new_text = "  {\"id\":\"02\",\"v\":2}  \n{\"id\":\"01\",\"v\":1}\n"
+    assert diff(old_text, new_text) == DiffReport { added: [], removed: [], changed: [] }
+}
+
+test "diff of empty files is empty" {
+    assert diff("", "") == DiffReport { added: [], removed: [], changed: [] }
+}
+
+test "diff of empty old reports every new id added" {
+    let new_text = r#"{"id":"02","v":2}
+{"id":"01","v":1}
+"#
+    assert diff("", new_text) == DiffReport { added: ["01", "02"], removed: [], changed: [] }
+}
+
+test "diff of empty new reports every old id removed, sorted" {
+    let old_text = r#"{"id":"05","v":5}
+{"id":"01","v":1}
+"#
+    assert diff(old_text, "") == DiffReport { added: [], removed: ["01", "05"], changed: [] }
+}
+
+test "diff sorts changed ids and ignores lines without an id" {
+    let old_text = r#"{"id":"09","v":1}
+{"fn":"no_id","v":1}
+{"id":"03","v":1}
+{"id":"12","v":1}
+"#
+    let new_text = r#"{"id":"12","v":2}
+{"fn":"no_id","v":2}
+{"id":"09","v":2}
+{"id":"03","v":2}
+"#
+    assert diff(old_text, new_text) == DiffReport { added: [], removed: [], changed: ["03", "09", "12"] }
+}
