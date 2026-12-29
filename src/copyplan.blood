@@ -1,0 +1,174 @@
+namespace everything_bleeds.copyplan
+
+// Pure planning for the `sync` and `verify` commands: where the canonical
+// skill lives, where its copies go, how relative paths map into each copy,
+// and the exact lines the CLI prints. No filesystem calls live here so every
+// rule is testable without a host.
+
+/// The canonical skill tree, relative to the repository root.
+pub fn source() -> str {
+    "skills/everything-bleeds"
+}
+
+/// The generated copies of the skill, relative to the repository root, in
+/// sync order: plugin first, then directory.
+pub fn destinations() -> Vec<str> {
+    ["plugin/skills/everything-bleeds", "directory/skills/everything-bleeds"]
+}
+
+/// Join a root and a relative path with `/` under POSIX rules.
+pub fn at(root: str, rel: str) -> str {
+    std.path.join(root, rel)
+}
+
+/// Join a directory-relative path and a child name.
+pub fn rel_join(dir: str, name: str) -> str {
+    std.path.join(dir, name)
+}
+
+/// A source entry and the destination it is written to. Directory entries
+/// (relative paths ending in `/`) are created, files are copied.
+@derive(Eq, Show)
+pub struct CopyItem {
+    pub from: str
+    pub to: str
+    pub is_dir: bool
+}
+
+/// A directory listing entry: its relative path ends in `/`.
+pub fn dir_rel(rel: str) -> str {
+    "$rel/"
+}
+
+/// Whether a relative entry names a directory.
+pub fn is_dir_rel(rel: str) -> bool {
+    rel.ends_with("/")
+}
+
+/// A relative path without its directory marker.
+pub fn bare_rel(rel: str) -> str {
+    if rel.ends_with("/") {
+        rel[0..rel.len() - 1].clone()
+    } else {
+        rel.clone()
+    }
+}
+
+/// The entries in sorted order, so walks are deterministic across hosts.
+pub fn sorted(rels: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for rel in rels {
+        out.push(rel.clone())
+    }
+    out.sort()
+    out
+}
+
+/// Map each source-relative entry to its path under `src` and `dest`.
+pub fn plan(src: str, dest: str, rels: [str]) -> Vec<CopyItem> {
+    let items: Vec<CopyItem> = []
+    for rel in rels {
+        let dir = is_dir_rel(rel)
+        let bare = bare_rel(rel)
+        items.push(CopyItem {
+            from: std.path.join(src, bare)
+            to: std.path.join(dest, bare)
+            is_dir: dir
+        })
+    }
+    items
+}
+
+/// Map each source-relative entry into every destination copy under `root`,
+/// one destination after the other in `destinations()` order.
+pub fn plan_all(src: str, root: str, rels: [str]) -> Vec<CopyItem> {
+    let items: Vec<CopyItem> = []
+    let dests = destinations()
+    for dest in dests {
+        let dest_root = at(root, dest)
+        for item in plan(src, dest_root, rels) {
+            items.push(CopyItem { from: item.from.clone(), to: item.to.clone(), is_dir: item.is_dir })
+        }
+    }
+    items
+}
+
+/// Whether `rels` contains the relative path `rel`.
+pub fn has(rels: [str], rel: str) -> bool {
+    let found: bool = false
+    for other in rels {
+        if other == rel {
+            found = true
+        }
+    }
+    found
+}
+
+/// Paths present in `canonical` but not in `copy`.
+pub fn missing(canonical: [str], copy: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for rel in canonical {
+        if !has(copy, rel) {
+            out.push(rel.clone())
+        }
+    }
+    out
+}
+
+/// Paths present in `copy` but not in `canonical`.
+pub fn extra(canonical: [str], copy: [str]) -> Vec<str> {
+    missing(copy, canonical)
+}
+
+/// Number of file entries (directories are not counted).
+pub fn count_files(rels: [str]) -> u64 {
+    let n: u64 = 0
+    for rel in rels {
+        if !is_dir_rel(rel) {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The line printed after copying the skill into `dest`.
+pub fn synced_line(dest: str) -> str {
+    let src = source()
+    "synced $src -> $dest"
+}
+
+/// The line printed by `verify` when `dest` matches the canonical tree.
+pub fn ok_line(dest: str, files: u64) -> str {
+    let src = source()
+    "ok: $dest matches $src ($files files)"
+}
+
+/// The `sync` failure when the canonical skill is absent.
+pub fn missing_canonical_line(path: str) -> str {
+    "sync.sh: missing $path"
+}
+
+/// The `verify` failure when the canonical skill is absent.
+pub fn verify_missing_line(path: str) -> str {
+    "verify: missing $path"
+}
+
+/// A file or directory in the canonical tree that `dest` lacks.
+pub fn missing_line(dest: str, rel: str) -> str {
+    "mismatch: $dest: missing $rel"
+}
+
+/// A file or directory in `dest` that the canonical tree lacks.
+pub fn extra_line(dest: str, rel: str) -> str {
+    "mismatch: $dest: extra $rel"
+}
+
+/// A file present in both trees whose bytes differ.
+pub fn differs_line(dest: str, rel: str) -> str {
+    "mismatch: $dest: differs $rel"
+}
+
+/// CLI usage, printed on a missing or unknown subcommand.
+pub fn usage() -> str {
+    "usage: everything-bleeds <sync [ROOT] | verify [ROOT]>"
+}

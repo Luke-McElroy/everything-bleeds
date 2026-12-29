@@ -1,15 +1,17 @@
 # everything-bleeds
 
-A skill and docs for rewriting a program in [Blood](https://github.com/anomalyco/blood) and checking the port against the behavior recorded from the original. There is no everything-bleeds binary, package or MCP server.
+A skill and docs for rewriting a program in [Blood](https://github.com/anomalyco/blood) and checking the port against the behavior recorded from the original. The repository also ships a small Blood CLI, `everything-bleeds` (root `package.blood` and `src/main.blood`), with `sync` and `verify`. There is no MCP server.
 
 - The loop lives in `skills/everything-bleeds/SKILL.md`; `whole-app.md`, `new-app.md` and `languages/` are references the skill loads.
-- After editing anything under `skills/`, run `scripts/sync.sh` so the plugin copies and generated listings stay in sync. Run it before finishing a change.
-- Check the worked example before finishing:
+- After editing anything under `skills/`, run `scripts/sync.sh` (a shim for the Blood tool) so the plugin and directory copies stay in sync. Run it before finishing a change.
+- Gate before finishing a change: the root package and the worked example both pass, after building the tool:
 
 ```sh
+blood build -o everything-bleeds .
+blood test && blood check && blood lint
 cd examples/hello
 blood test && blood check && blood lint
 ```
 
-- Never edit `cases.jsonl` by hand and never weaken or delete a test to make `blood test` pass. A recorded mismatch is a port bug or a deliberate behavior change that has to be re-recorded and reported.
-- Docs: `README.md`, `docs/how-it-works.md`, `docs/install.md`. Blood syntax and commands: `blood guide` and the Blood skill installed with the toolchain.
+- The sync tool is a Blood port of the original shell script; `tools/sync/cases.jsonl` is its ground truth. `examples/hello/cases.jsonl` is the ground truth for the `page_window` port. Never edit either `cases.jsonl` by hand and never weaken or delete a test to make `blood test` pass. A recorded mismatch is a port bug or a deliberate behavior change that has to be re-recorded and reported.
+- Layout and the recorded-case story are in `docs/how-it-works.md` (Codebase). Docs: `README.md`, `docs/how-it-works.md`, `docs/install.md`. Blood syntax and commands: `blood guide` and the Blood skill installed with the toolchain.

@@ -1,0 +1,127 @@
+namespace everything_bleeds.copyplan
+
+// Pure-logic tests for the sync/verify planner. The recorded shell behavior
+// lives in tools/sync/cases.jsonl; these pin the path and text rules that
+// the port builds on top of it.
+
+test "source is the canonical skill tree" {
+    assert source() == "skills/everything-bleeds"
+}
+
+test "destinations are the plugin and directory copies in order" {
+    let dests = destinations()
+    assert dests.len() == 2
+    assert dests.get(0)? == "plugin/skills/everything-bleeds"
+    assert dests.get(1)? == "directory/skills/everything-bleeds"
+}
+
+test "at joins a root and a relative path" {
+    assert at("/repo", "skills/everything-bleeds") == "/repo/skills/everything-bleeds"
+    assert at(".", "skills/everything-bleeds") == "./skills/everything-bleeds"
+}
+
+test "rel_join joins directory-relative paths" {
+    assert rel_join("", "SKILL.md") == "SKILL.md"
+    assert rel_join("languages", "rust.md") == "languages/rust.md"
+}
+
+test "dir_rel and is_dir_rel mark directories with a trailing slash" {
+    assert dir_rel("languages") == "languages/"
+    assert is_dir_rel("languages/")
+    assert !is_dir_rel("SKILL.md")
+    assert !is_dir_rel("languages/rust.md")
+}
+
+test "bare_rel strips only the directory marker" {
+    assert bare_rel("languages/") == "languages"
+    assert bare_rel("SKILL.md") == "SKILL.md"
+    assert bare_rel("languages/rust.md") == "languages/rust.md"
+}
+
+test "sorted orders entries without changing them" {
+    assert sorted(["languages/rust.md", "SKILL.md", "languages/"]) == ["SKILL.md", "languages/", "languages/rust.md"]
+}
+
+test "plan maps files into a destination copy" {
+    let items = plan("/repo/skills/everything-bleeds", "/repo/plugin/skills/everything-bleeds", ["SKILL.md", "languages/rust.md"])
+    assert items.len() == 2
+    assert items.get(0)? == CopyItem { from: "/repo/skills/everything-bleeds/SKILL.md", to: "/repo/plugin/skills/everything-bleeds/SKILL.md", is_dir: false }
+    assert items.get(1)? == CopyItem { from: "/repo/skills/everything-bleeds/languages/rust.md", to: "/repo/plugin/skills/everything-bleeds/languages/rust.md", is_dir: false }
+}
+
+test "plan keeps directory entries as directories without the slash" {
+    let items = plan("/repo/skills/everything-bleeds", "/repo/directory/skills/everything-bleeds", ["languages/"])
+    assert items.len() == 1
+    assert items.get(0)? == CopyItem { from: "/repo/skills/everything-bleeds/languages", to: "/repo/directory/skills/everything-bleeds/languages", is_dir: true }
+}
+
+test "plan of no entries is empty" {
+    assert plan("/a", "/b", []).len() == 0
+}
+
+test "plan_all covers both destinations under the root for every entry" {
+    let items = plan_all("/repo/skills/everything-bleeds", "/repo", ["SKILL.md", "languages/rust.md"])
+    assert items.len() == 4
+    assert items.get(0)? == CopyItem { from: "/repo/skills/everything-bleeds/SKILL.md", to: "/repo/plugin/skills/everything-bleeds/SKILL.md", is_dir: false }
+    assert items.get(1)? == CopyItem { from: "/repo/skills/everything-bleeds/languages/rust.md", to: "/repo/plugin/skills/everything-bleeds/languages/rust.md", is_dir: false }
+    assert items.get(2)? == CopyItem { from: "/repo/skills/everything-bleeds/SKILL.md", to: "/repo/directory/skills/everything-bleeds/SKILL.md", is_dir: false }
+    assert items.get(3)? == CopyItem { from: "/repo/skills/everything-bleeds/languages/rust.md", to: "/repo/directory/skills/everything-bleeds/languages/rust.md", is_dir: false }
+}
+
+test "has finds an entry and rejects another" {
+    assert has(["a", "b"], "b")
+    assert !has(["a", "b"], "c")
+    assert !has([], "a")
+}
+
+test "missing lists canonical entries absent from the copy" {
+    let gone = missing(["SKILL.md", "languages/", "languages/rust.md"], ["SKILL.md"])
+    assert gone.len() == 2
+    assert gone.get(0)? == "languages/"
+    assert gone.get(1)? == "languages/rust.md"
+}
+
+test "missing is empty when the copy has everything" {
+    assert missing(["SKILL.md", "languages/rust.md"], ["languages/rust.md", "SKILL.md"]).len() == 0
+}
+
+test "extra lists copy entries absent from the canonical tree" {
+    let spare = extra(["SKILL.md"], ["SKILL.md", "STALE.md", "languages/"])
+    assert spare.len() == 2
+    assert spare.get(0)? == "STALE.md"
+    assert spare.get(1)? == "languages/"
+}
+
+test "count_files counts files, not directories, and zero is zero" {
+    assert count_files([]) == 0
+    assert count_files(["languages/"]) == 0
+    assert count_files(["SKILL.md", "languages/", "languages/go.md", "languages/rust.md"]) == 3
+}
+
+test "synced_line matches the recorded stdout line" {
+    assert synced_line("plugin/skills/everything-bleeds") == "synced skills/everything-bleeds -> plugin/skills/everything-bleeds"
+    assert synced_line("directory/skills/everything-bleeds") == "synced skills/everything-bleeds -> directory/skills/everything-bleeds"
+}
+
+test "ok_line reports destination, canonical tree and file count" {
+    assert ok_line("plugin/skills/everything-bleeds", 7) == "ok: plugin/skills/everything-bleeds matches skills/everything-bleeds (7 files)"
+    assert ok_line("directory/skills/everything-bleeds", 0) == "ok: directory/skills/everything-bleeds matches skills/everything-bleeds (0 files)"
+}
+
+test "missing_canonical_line matches the recorded stderr line" {
+    assert missing_canonical_line("/repo/skills/everything-bleeds") == "sync.sh: missing /repo/skills/everything-bleeds"
+}
+
+test "verify_missing_line names the missing canonical tree" {
+    assert verify_missing_line("/repo/skills/everything-bleeds") == "verify: missing /repo/skills/everything-bleeds"
+}
+
+test "mismatch lines name destination, kind and entry" {
+    assert missing_line("plugin/skills/everything-bleeds", "languages/rust.md") == "mismatch: plugin/skills/everything-bleeds: missing languages/rust.md"
+    assert extra_line("directory/skills/everything-bleeds", "OLD.md") == "mismatch: directory/skills/everything-bleeds: extra OLD.md"
+    assert differs_line("plugin/skills/everything-bleeds", "SKILL.md") == "mismatch: plugin/skills/everything-bleeds: differs SKILL.md"
+}
+
+test "usage names sync and verify" {
+    assert usage() == "usage: everything-bleeds <sync [ROOT] | verify [ROOT]>"
+}

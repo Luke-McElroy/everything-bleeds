@@ -1,8 +1,10 @@
 # Install and connect your agent
 
-Everything Bleeds has no binary, package or MCP server to install. There are two things to set
-up: the [Blood](https://github.com/anomalyco/blood) toolchain, and the skill for your coding
-agent. Back to the [README](../README.md).
+To use the Everything Bleeds skill and docs, there are two things to set up: the
+[Blood](https://github.com/anomalyco/blood) toolchain, and the skill for your coding agent. There
+is no npm package and no MCP server. The repository also ships a small Blood CLI,
+`everything-bleeds`, built from the root package; you only need it to work on this repository (see
+[Building the tool](#building-the-tool)). Back to the [README](../README.md).
 
 ## Install Blood
 
@@ -126,13 +128,32 @@ commands). The skill is working when the agent:
   plugin with your agent's own plugin command (`claude plugin --help`,
   `codex plugin --help`), not with a command copied from here.
 
-## Working on this repository
+## Building the tool
 
-There is no build step. After editing anything under `skills/`, run `scripts/sync.sh` so the
-plugin copies and generated listings match. Before finishing a change, run the example's
-checks:
+The repository's own tool is the root Blood package (`package.blood`, `src/main.blood`). Build it
+with the Blood toolchain and Clang 16+ you already installed above:
 
 ```sh
+blood build -o everything-bleeds .
+./everything-bleeds sync     # copy skills/everything-bleeds into plugin/ and directory/
+./everything-bleeds verify   # check the generated copies match skills/
+```
+
+`scripts/sync.sh` is a shim that calls the Blood tool, so the old command keeps working. The
+original shell behavior is recorded in `tools/sync/` (`original/` and `cases.jsonl`); the Blood
+port is tested against those cases.
+
+## Working on this repository
+
+After editing anything under `skills/`, run `scripts/sync.sh` (or `./everything-bleeds sync`) so
+the plugin and directory copies match. Never edit `plugin/` or `directory/` by hand, and never
+edit `cases.jsonl` (`examples/hello/cases.jsonl` or `tools/sync/cases.jsonl`) by hand.
+
+Before finishing a change, run the root gate and the example's checks:
+
+```sh
+blood build -o everything-bleeds .
+blood test && blood check && blood lint
 cd examples/hello
 blood test && blood check && blood lint
 ```

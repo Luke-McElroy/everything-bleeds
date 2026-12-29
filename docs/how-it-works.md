@@ -17,9 +17,29 @@ case against the port. `blood check` and `blood lint` are Blood's own gates. The
 when `blood test`, `blood check` and `blood lint` all pass and every recorded case has a
 passing test. Callers keep the original beside the port until you say cut over.
 
-Everything Bleeds is not a CLI. Every command after `record` is Blood's own; `blood --help`
-and `blood guide` are the reference. The skill in [`skills/everything-bleeds/`](../skills/everything-bleeds/)
-holds the loop and the language notes for an agent.
+Every command after `record` is Blood's own; `blood --help` and `blood guide` are the reference.
+The repository's own tool, `everything-bleeds`, is a small Blood CLI with two subcommands: `sync`
+copies the skill into the generated plugin and directory trees, and `verify` checks those copies
+match. The skill in [`skills/everything-bleeds/`](../skills/everything-bleeds/) holds the loop and
+the language notes for an agent.
+
+## Codebase
+
+The repository is written in Blood and checked by its own loop: the sync tool is a Blood port
+tested against recorded cases, and the worked example is a second recording.
+
+| Path | What it is |
+| --- | --- |
+| `package.blood`, `src/main.blood` | The root Blood package: the `everything-bleeds` CLI (`sync`, `verify`). Build with `blood build -o everything-bleeds .`. |
+| `tools/sync/` | The recording unit for the sync port: `original/` (the original shell behavior), `cases.jsonl` (ground truth for the sync port, never edited by hand), `TASK.md`. |
+| [`skills/everything-bleeds/`](../skills/everything-bleeds) | The canonical skill: `SKILL.md`, `whole-app.md`, `new-app.md` and `languages/`. Edit here. |
+| [`plugin/`](../plugin), [`directory/`](../directory) | Generated copies of the skill, written by `sync`. Do not edit by hand. |
+| [`scripts/sync.sh`](../scripts/sync.sh) | Shim that calls the Blood tool, so existing habits keep working. |
+| [`examples/hello/`](../examples/hello) | The worked port: Node `pageWindow` recorded into 12 cases (`examples/hello/cases.jsonl`, ground truth for `page_window`) and ported to Blood. |
+
+`tools/sync/cases.jsonl` is the ground truth for the sync port and `examples/hello/cases.jsonl` is
+the ground truth for the `page_window` port. Neither is edited by hand; changing either means
+changing the recorder and re-recording.
 
 ## The loop
 
@@ -87,8 +107,8 @@ The loop only means something if a failure stays a failure until it is understoo
 [`skills/everything-bleeds/whole-app.md`](../skills/everything-bleeds/whole-app.md) covers
 porting a larger program unit by unit: keep the original runnable, write one task and one
 recording per unit, port and verify each, and only then switch the entry point. There is no
-shadow proxy, traffic capture or front-door tool in this repository; the check is the recorded
-cases and Blood's own commands. For a program that starts in Blood instead of replacing one,
+shadow proxy, traffic capture or front-door tool for the app you are porting; the check is the
+recorded cases and Blood's own commands. For a program that starts in Blood instead of replacing one,
 see [`new-app.md`](../skills/everything-bleeds/new-app.md). Language notes for TypeScript/JavaScript,
 Python, Rust and Go are in [`languages/`](../skills/everything-bleeds/languages/).
 

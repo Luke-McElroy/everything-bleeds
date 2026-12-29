@@ -15,17 +15,23 @@ Blood is *a stupidly fast language for building anything* ([blood-lang.org](http
 Everything Bleeds is the loop [rust-anything](https://github.com/erkamyaman/rust-anything) runs
 for Rust, pointed at Blood. Anything you port, bleeds into Blood.
 
+The repository is written in Blood too: it ships a small Blood CLI, `everything-bleeds`, that
+keeps the skill's generated copies in sync (`sync`) and checks them (`verify`). The sync port is
+itself a port, checked against recorded cases in `tools/sync/cases.jsonl`.
+
 > **Pre-alpha, and honest about it.** Blood is pre-alpha: no back-compat before 1.0, and parts of
 > its crypto and TLS (`std.crypto`, `std.hash`, `pkg/tls`, `pkg/jwt` and friends) are
-> unaudited. Everything Bleeds itself has no binary, no npm package and no MCP server; it is a
-> skill and these docs, driving Blood's own commands. Do not use it to ship tokens or
-> TLS-terminating services.
+> unaudited. Everything Bleeds is a skill and these docs, plus one small Blood CLI of its own for
+> `sync` and `verify`; there is no npm package and no MCP server. The porting loop drives Blood's
+> own commands. Do not use it to ship tokens or TLS-terminating services.
 
 [Install](#install) · [Is Blood worth it?](#is-blood-worth-it) · [Try it](#try-it) · [Where should I start?](#where-should-i-start) · [Results](#results) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [How it works](docs/how-it-works.md)
 
 ## Install
 
 Everything Bleeds needs two things: the Blood toolchain and the skill folder. Nothing else.
+Building the repository's own `everything-bleeds` CLI is only needed to work on this repo; see
+[Building the tool](docs/install.md#building-the-tool).
 
 **1. Install Blood** (macOS 15+ arm64, Linux x86-64-v3 or Linux arm64; Clang 16+ to compile).
 Check the [latest release](https://github.com/anomalyco/blood/releases), then download, read
@@ -133,6 +139,7 @@ case, then run Blood's commands until the verdict is green or the disagreement i
 | What does a Blood function or package do? | `blood show --docs <sym>`, `blood guide <topic>`. |
 | How do I keep my agent from faking a pass? | [Never loosen a verdict](docs/how-it-works.md#never-loosen-a-verdict). |
 | Can I add a library instead of writing it? | `blood pkg add <name>` for one of Blood's existing packages. |
+| How does this repo keep the skill copies in sync? | `scripts/sync.sh`, or build the root package (`blood build -o everything-bleeds .`) and run `./everything-bleeds sync` or `./everything-bleeds verify`. |
 
 ## Why
 
@@ -203,6 +210,14 @@ this repository; the check is the recorded cases and Blood's commands. See
 imports (or invokes) the original, and let the agent choose inputs from the code it reads.
 Another app started in Blood instead: [`new-app.md`](skills/everything-bleeds/new-app.md).
 
+### This repository's own code
+
+The repository is checked by its own loop. `tools/sync/cases.jsonl` is the ground truth for the
+`everything-bleeds sync` port (`tools/sync/original/` holds the original shell behavior), and
+[`examples/hello/cases.jsonl`](examples/hello/cases.jsonl) is the ground truth for the
+`page_window` port. Neither is edited by hand. [How it works](docs/how-it-works.md#codebase) has
+the layout.
+
 ## Languages
 
 | Language you port from | Status | Checked on |
@@ -218,8 +233,19 @@ Language notes live in [`skills/everything-bleeds/languages/`](skills/everything
 
 ## Commands
 
-Everything Bleeds is not a CLI. These are Blood's commands; the skill decides when to run them
-and what to check. `blood --help` is the full list.
+The porting loop is not a CLI: it runs on Blood's own commands, and the skill decides when to run
+them and what to check. `blood --help` is the full list.
+
+The repository's own tool is `everything-bleeds`, built from the root Blood package:
+
+```sh
+blood build -o everything-bleeds .
+./everything-bleeds sync     # copy skills/everything-bleeds into plugin/ and directory/
+./everything-bleeds verify   # check the generated copies match skills/
+scripts/sync.sh              # shim that calls the Blood tool
+```
+
+These are Blood's commands:
 
 | Loop step | Command | What it does |
 | --- | --- | --- |
@@ -237,8 +263,9 @@ and what to check. `blood --help` is the full list.
 
 ## Security and privacy
 
-Everything Bleeds is instructions and docs. It has no binary, no MCP server, no telemetry and
-no account; it sends nothing anywhere. What reaches the network is what you or your agent run:
+Everything Bleeds is instructions and docs plus one small Blood CLI built from this repository.
+It has no npm package, no MCP server, no telemetry and no account; it sends nothing anywhere.
+What reaches the network is what you or your agent run:
 Blood itself (`blood pkg add`, `blood update`), the installer when you fetch it, and your
 agent's own model. Recorded cases are real inputs and outputs of the original; read
 `cases.jsonl` before committing it or pasting it anywhere.

@@ -1,4 +1,28 @@
 #!/bin/sh
+# shim: sync skills/everything-bleeds -> plugin/ and directory/ copies.
+#
+# The real implementation is the Blood tool at the repository root
+# (package.blood, command `sync [ROOT]`). This script tries that first and
+# falls back to the original shell logic below (kept verbatim at the FALLBACK
+# marker) when Blood or the root package is not available.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+# Delegation: run the Blood port from the root package. Exit 0 (synced) and
+# exit 1 (the recorded "missing" failure) are the port's own results and are
+# passed straight through; any other exit (build error, crash, missing blood
+# binary or root package) falls through to the original shell logic.
+if command -v blood >/dev/null 2>&1 && [ -f "$ROOT/package.blood" ]; then
+    rc=0
+    (cd "$ROOT" && blood run -- sync "$ROOT") || rc=$?
+    case "$rc" in
+        0|1) exit "$rc" ;;
+    esac
+fi
+
+# --- FALLBACK: original scripts/sync.sh, verbatim (tools/sync/original/sync.sh)
+#!/bin/sh
 # Copy the canonical skill (skills/everything-bleeds) into the plugin and
 # directory trees. Safe to run any number of times; each run replaces the
 # copies so they match skills/ exactly.

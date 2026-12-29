@@ -1,0 +1,216 @@
+namespace everything_bleeds
+
+// The repository's own CLI:
+//   sync [ROOT]    copy skills/everything-bleeds into plugin/ and directory/
+//   verify [ROOT]  check both copies match skills/everything-bleeds
+// ROOT defaults to the current directory. Exit codes: 0 ok, 1 failure, 2 usage.
+// Path and text rules live in copyplan; this file does the filesystem work.
+
+pub enum Failure {
+    Missing { path: str }
+    Io { text: str }
+}
+
+fn io_failure(e: std.sys.IoError) -> Failure {
+    Failure.Io { text: std.text.show(e) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln(copyplan.usage())
+        return 2
+    }
+    let command = args[0]
+    let root = if args.len() >= 2 { args[1] } else { "." }
+    if command == "sync" {
+        match sync_command(root) {
+            .Ok(()) => 0,
+            .Err(message) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            },
+        }
+    } else if command == "verify" {
+        match verify_command(root) {
+            .Ok(all_match) => {
+                if all_match {
+                    0
+                } else {
+                    1
+                }
+            },
+            .Err(message) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            },
+        }
+    } else {
+        std.sys.Stdio.eprintln(copyplan.usage())
+        2
+    }
+}
+
+fn sync_command(root: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio } {
+    match try sync_tree(root) {
+        .Ok(()) => .Ok(()),
+        .Err(f) => .Err(sync_failure_line(f)),
+    }
+}
+
+fn verify_command(root: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
+    match try verify_tree(root) {
+        .Ok(all_match) => .Ok(all_match),
+        .Err(f) => .Err(verify_failure_line(f)),
+    }
+}
+
+fn sync_failure_line(f: Failure) -> str {
+    match f {
+        .Missing { path } => copyplan.missing_canonical_line(path),
+        .Io { text } => "sync: $text",
+    }
+}
+
+fn verify_failure_line(f: Failure) -> str {
+    match f {
+        .Missing { path } => copyplan.verify_missing_line(path),
+        .Io { text } => "verify: $text",
+    }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.exists(path) catch { e => fail io_failure(e) }
+}
+
+fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.list(path) catch { e => fail io_failure(e) }
+}
+
+fn make_dir(path: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail io_failure(e) }
+}
+
+fn remove_tree(path: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.remove_tree(path) catch { e => fail io_failure(e) }
+}
+
+fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { Failure } {
+    let _bytes = std.sys.Fs.copy_file(from, to) catch { e => fail io_failure(e) }
+}
+
+fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { e => fail io_failure(e) }
+}
+
+fn write_line(line: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail io_failure(e) }
+}
+
+fn same_bytes(a: str, b: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    let left = read_bytes(a)?
+    let right = read_bytes(b)?
+    left == right
+}
+
+/// Every entry under `root/rel`, relative to `root`. Directories end in `/`.
+fn rel_entries(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let out: Vec<str> = []
+    let entries = list_dir(copyplan.at(root, rel))?
+    for entry in entries {
+        let child = copyplan.rel_join(rel, entry.name)
+        match entry.kind {
+            .Dir => {
+                out.push(copyplan.dir_rel(child))
+                for nested in rel_entries(root, child)? {
+                    out.push(nested.clone())
+                }
+            },
+            _ => out.push(child),
+        }
+    }
+    out
+}
+
+fn sync_tree(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let src = copyplan.at(root, copyplan.source())
+    if !path_exists(src)? {
+        fail .Missing { path: src }
+    }
+    let entries = copyplan.sorted(rel_entries(src, "")?)
+    let dests = copyplan.destinations()
+    // Replace the previous copies: drop each subtree first, like `rm -rf`,
+    // leaving unrelated files in plugin/ and directory/ alone.
+    for dest in dests {
+        let dest_path = copyplan.at(root, dest)
+        if path_exists(dest_path)? {
+            remove_tree(dest_path)?
+        }
+        make_dir(dest_path)?
+    }
+    let items = copyplan.plan_all(src, root, entries)
+    for item in items {
+        if item.is_dir {
+            make_dir(item.to)?
+        } else {
+            copy_file(item.from, item.to)?
+        }
+    }
+    let dests = copyplan.destinations()
+    for dest in dests {
+        write_line(copyplan.synced_line(dest))?
+    }
+}
+
+fn verify_tree(root: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let src = copyplan.at(root, copyplan.source())
+    if !path_exists(src)? {
+        fail .Missing { path: src }
+    }
+    let canonical = copyplan.sorted(rel_entries(src, "")?)
+    let dests = copyplan.destinations()
+    let all_match: bool = true
+    for dest in dests {
+        let dest_path = copyplan.at(root, dest)
+        let copy_entries: Vec<str> = if path_exists(dest_path)? {
+            copyplan.sorted(rel_entries(dest_path, "")?)
+        } else {
+            []
+        }
+        let gone = copyplan.missing(canonical, copy_entries)
+        let spare = copyplan.extra(canonical, copy_entries)
+        let differs: Vec<str> = []
+        for rel in canonical {
+            if copyplan.is_dir_rel(rel) {
+                continue
+            }
+            if copyplan.has(copy_entries, rel) {
+                let same = same_bytes(copyplan.at(src, rel), copyplan.at(dest_path, rel))?
+                if !same {
+                    differs.push(rel.clone())
+                }
+            }
+        }
+        if gone.len() == 0 && spare.len() == 0 && differs.len() == 0 {
+            write_line(copyplan.ok_line(dest, copyplan.count_files(canonical)))?
+        } else {
+            all_match = false
+            for rel in gone {
+                write_line(copyplan.missing_line(dest, rel))?
+            }
+            for rel in spare {
+                write_line(copyplan.extra_line(dest, rel))?
+            }
+            for rel in differs {
+                write_line(copyplan.differs_line(dest, rel))?
+            }
+        }
+    }
+    all_match
+}

@@ -25,3 +25,10 @@ node_modules/
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Installed agent skill copies and lockfile
+.agents/skills/
+skills-lock.json
+
+# Built CLI binary at the repository root
+/everything-bleeds
