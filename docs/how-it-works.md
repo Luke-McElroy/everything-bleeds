@@ -61,6 +61,12 @@ changing the recorder and re-recording.
 | 7. Build | `blood build` (release: `blood build --release`), `blood run` | Compile the package to its binary and run it. The example builds `hello` and prints `total=10 page=2 per_page=3 -> start=3 end=6 pages=4`. |
 | 8. Bench | `blood bench` (`-k SUBSTR`, `--compare REF`), `blood profile` | Time Blood benchmarks and compare a port against a reference before claiming it is faster. |
 
+Blood's own reference for the rest: `blood guide [topic]` (offline cards: overview, `std`, `language`,
+`effects`, `testing`, `perf`, `packages`, `traps`), `blood show --docs <sym>`, `blood pkg add <name>`
+for a package that already does the job, `blood run` to run without a separate build, and
+`blood --help` for everything else. Which unit goes first: one small, hot, self-contained function or
+CLI module you can exercise on its own — `blood map --outline` shows the shape the port should have.
+
 ### What a recorded case is
 
 A case is one call to the original with fixed arguments and the answer it gave:
@@ -117,11 +123,98 @@ recorded cases and Blood's own commands. For a program that starts in Blood inst
 see [`new-app.md`](../skills/everything-bleeds/new-app.md). Language notes for TypeScript/JavaScript,
 Python, Rust and Go are in [`languages/`](../skills/everything-bleeds/languages/).
 
+## Is a port worth it?
+
+There is no `worth-it` command in this repository. What Blood gives you is its own profiler and
+benchmarker; use them before deciding.
+
+- If your program is mostly waiting (network, disk, child processes), a port does not shorten the
+  wait. Keep the original.
+- If the hot path is a tight loop over strings, bytes or numbers, Blood has a real chance to be
+  faster. Port that unit, and `blood bench` tells you whether it is.
+- If you only want a faster program and the original is already fast enough, keep the original.
+- Blood is pre-1.0 and its package ecosystem is young. A port is a maintenance commitment written
+  in a language that still changes.
+
+Two reasons to port without speed at all: you want one static binary with no runtime on the target
+machine, or you want the behavior you care about pinned by recorded cases from here on. Either way,
+the check is the point.
+
+## What runs and what it touches
+
+Everything Bleeds is instructions and docs plus one small Blood CLI built from this repository. It
+has no npm package, no MCP server, no telemetry and no account; it sends nothing anywhere. What
+reaches the network is what you or your agent run: Blood itself (`blood pkg add`, `blood update`),
+the installer when you fetch it, and your agent's own model. Recorded cases are real inputs and
+outputs of the original, so read `cases.jsonl` before committing it or pasting it anywhere.
+
+Recording runs the original program's real code. Work on a copy, use test data only, and do not
+record against production credentials or databases. Blood is pre-alpha and its crypto and TLS
+packages are unaudited — do not hold keys or terminate TLS with a port you cannot review.
+
 ## Working example
 
 [`examples/hello`](../examples/hello) is the whole loop without an agent: a Node original
 (`original/paginate.mjs`), its recording script, 12 cases, the Blood port, 12 tests, a `TASK.md`
-and a `package.blood`. `blood test`, `blood check`, `blood lint` and `blood build --release`
-pass on it as committed, and removing one clamp in `src/pages.blood` makes case 04 fail — see
-the [README](../README.md#try-it). With the checker built, `everything-bleeds gate .` in
-`examples/hello` reports `coverage: 12/12 cases` and ends with `gate: pass`.
+and a `package.blood`.
+
+```sh
+git clone https://github.com/Luke-McElroy/everything-bleeds
+cd everything-bleeds/examples/hello
+node original/record.mjs   # writes cases.jsonl from original/paginate.mjs
+blood test                 # 12 tests, one per recorded case
+blood check && blood lint
+blood build --release && ./hello
+```
+
+```text
+ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0
+ok: check
+ok: 0 lint findings
+ok: built hello.main -> hello
+total=10 page=2 per_page=3 -> start=3 end=6 pages=4
+```
+
+With the checker built and on `PATH` ([Building the tool](install.md#building-the-tool)), the same
+loop runs in two commands:
+
+```sh
+everything-bleeds record .   # runs original/record.mjs twice and compares
+everything-bleeds gate .     # coverage + blood test + blood check + blood lint
+```
+
+```text
+recorded: 12 cases
+stable: yes
+coverage: 12/12 cases
+gate: pass
+```
+
+`gate` also prints the output of `blood test`, `blood check` and `blood lint`; `gate: pass` is its
+final line, and it exits 1 on any failure.
+
+### Catch a mistake in the port
+
+Delete the clamp on `start` in [`src/pages.blood`](../examples/hello/src/pages.blood):
+
+```diff
+-    let start = std.num.min((page - 1) * per_page, total)
++    let start = (page - 1) * per_page
+```
+
+```text
+hello.pages.case 04: page past the end clamps (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in hello:hello.pages.case 04: page past the end clamps (src/pages_tests.blood:19)
+
+listed=0 picked=12 executed=12 passed=11 failed=1 skipped=0 refused=0
+```
+
+Case 04 recorded that a page past the last one clamps to `total` instead of failing. The unclamped
+port is wrong, and `blood test` names the case. Put the line back and rerun; `passed=12` again.
+That is the whole idea: the recording, not the agent's opinion, is the verdict.
+[What the recording missed](#what-it-cant-catch) is written down next to the example, not hidden.
+
+**What a pass means.** `blood test`, `blood check` and `blood lint` all pass, and every line of
+`cases.jsonl` has a passing test named after its id. It means the port matches the original on the
+inputs that were recorded. Inputs nobody recorded can still differ.
+

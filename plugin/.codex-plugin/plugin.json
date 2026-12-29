@@ -24,6 +24,7 @@
     "shortDescription": "Rewrite a program in Blood one piece at a time, and check every piece against the original.",
     "category": "Coding",
     "developerName": "Luke McElroy",
-    "websiteUrl": "https://github.com/Luke-McElroy/everything-bleeds"
+    "websiteUrl": "https://github.com/Luke-McElroy/everything-bleeds",
+    "logo": "./.claude-plugin/icon.png"
   }
 }

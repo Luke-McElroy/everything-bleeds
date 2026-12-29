@@ -114,8 +114,9 @@ environment's setup script; a skill folder alone is not enough.
 ## Check it works
 
 In your agent, open a copy of `examples/hello` and ask it to port `pageWindow` with
-Everything Bleeds, or run the example yourself first (the [README](../README.md#try-it) has the
-commands). The skill is working when the agent:
+Everything Bleeds, or run the example yourself first (the
+[working example](how-it-works.md#working-example) has the commands). The skill is working when
+the agent:
 
 1. reads `original/`, `cases.jsonl` and `examples/hello/TASK.md` before editing anything;
 2. edits only the Blood files (`src/pages.blood`, `src/pages_tests.blood`) — not `cases.jsonl`
