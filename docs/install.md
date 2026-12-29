@@ -1,0 +1,141 @@
+# Install and connect your agent
+
+Everything Bleeds has no binary, package or MCP server to install. There are two things to set
+up: the [Blood](https://github.com/anomalyco/blood) toolchain, and the skill for your coding
+agent. Back to the [README](../README.md).
+
+## Install Blood
+
+Blood is pre-alpha. Its install notes, archives and platforms are the source of truth:
+[Releases](https://github.com/anomalyco/blood/releases). The steps below follow the Blood
+skill shipped with the toolchain.
+
+**Needs:** macOS 15+ on arm64, Linux on x86-64-v3, or Linux on arm64; Clang 16+ for compiling
+Blood code (set `$BLOOD_CC` if it is not on `PATH`). Intel macOS is cross-compile only.
+Windows is experimental.
+
+### Recommended: the installer
+
+Check the [latest release](https://github.com/anomalyco/blood/releases) for a matching archive,
+then download, read and run the installer script. It verifies SHA-256 and installs `blood` and
+its precompiled `std-store` into `~/.blood`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o install.sh
+# read install.sh, then:
+sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version
+```
+
+Put the `export PATH` line in your shell profile. Update later with `blood update`
+(`blood update --check` only checks).
+
+On Windows 10/11 x86-64-v3 (experimental), use
+`https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1` in PowerShell
+5.1 or 7 after checking Releases for a Windows ZIP, or follow `docs/windows-bootstrap.md` in the
+Blood repository.
+
+### Manual archive install
+
+Each release also ships one archive per host plus `SHA256SUMS.txt`. Download the archive for
+your host (`macos-arm64`, `linux-x86_64`, `linux-arm64`), verify it against `SHA256SUMS.txt`,
+and unpack `blood` and `std-store/` together into one folder you add to `PATH`. The two must
+stay side by side. Full commands are in the Blood skill (`Install` section) and the Blood
+repository's `tools/install/`.
+
+### Check the toolchain
+
+```sh
+blood --version
+blood new app && cd app && blood test
+blood guide
+```
+
+`blood guide` prints Blood's own overview: a minimal package, core laws, workflow and verbs.
+`blood guide list` shows the topics (`std`, `language`, `effects`, `testing`, `perf`,
+`packages`, ...). `blood guide std` is the compact signature card the skill's examples follow.
+
+## Connect your agent
+
+An agent needs the skill in [`skills/everything-bleeds/`](../skills/everything-bleeds) and a
+shell where `blood` works. Nothing else is registered: there is no MCP server to configure.
+
+### The skill with the skills CLI
+
+The [skills CLI](https://github.com/vercel-labs/skills) finds the skill in this repository's
+`skills/` folder and copies the whole folder, `languages/` included:
+
+```sh
+npx skills add Luke-McElroy/everything-bleeds                    # into this project, for the agents it detects
+npx skills add Luke-McElroy/everything-bleeds -g -a claude-code  # into ~/.claude/skills/, for one agent
+```
+
+### Claude Code and Codex plugins
+
+The repository is a Claude Code plugin marketplace (`.claude-plugin/marketplace.json`) and a
+Codex plugin marketplace (`.agents/plugins/marketplace.json`). The plugin carries the skill:
+
+```sh
+claude plugin marketplace add Luke-McElroy/everything-bleeds
+claude plugin install everything-bleeds@everything-bleeds
+```
+
+```sh
+codex plugin marketplace add Luke-McElroy/everything-bleeds
+codex plugin add everything-bleeds@everything-bleeds
+```
+
+### Or copy the folder yourself
+
+Copy [`skills/everything-bleeds/`](../skills/everything-bleeds) as a whole folder named
+`everything-bleeds` into a folder your agent reads. One copy in `~/.agents/skills/` reaches
+Codex, Cursor, GitHub Copilot, Gemini CLI and OpenCode.
+
+| Agent | Your home folder | A project |
+| --- | --- | --- |
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Codex | `~/.agents/skills/` | `.agents/skills/` |
+| Cursor | `~/.cursor/skills/`, `~/.agents/skills/` | `.cursor/skills/`, `.agents/skills/` |
+| GitHub Copilot | `~/.copilot/skills/`, `~/.agents/skills/` | `.github/skills/`, `.claude/skills/`, `.agents/skills/` |
+| Gemini CLI | `~/.gemini/skills/`, `~/.agents/skills/` | `.gemini/skills/`, `.agents/skills/` |
+| OpenCode | `~/.config/opencode/skills/`, `~/.claude/skills/`, `~/.agents/skills/` | `.opencode/skills/`, `.claude/skills/`, `.agents/skills/` |
+
+The folder names are the ones listed in rust-anything's install docs, checked 2026-11-27. The
+skills CLI route comes from that tool's documentation, not from a run here.
+
+Sessions that start from a fresh container (cloud agents) need Blood installed in the
+environment's setup script; a skill folder alone is not enough.
+
+## Check it works
+
+In your agent, open a copy of `examples/hello` and ask it to port `pageWindow` with
+Everything Bleeds, or run the example yourself first (the [README](../README.md#try-it) has the
+commands). The skill is working when the agent:
+
+1. reads `original/`, `cases.jsonl` and `examples/hello/TASK.md` before editing anything;
+2. edits only the Blood files (`src/pages.blood`, `src/pages_tests.blood`) — not `cases.jsonl`
+   and not `original/`;
+3. finishes by running `blood test`, `blood check` and `blood lint` and quoting the output.
+
+## Update or remove
+
+- Blood: `blood update`; toolchains: `blood toolchain list`, `blood toolchain default <ver>`.
+- The skill: pull this repository again and re-run the install route you used, or delete the
+  `everything-bleeds` folder you (or the skills CLI) copied. For the plugin route, remove the
+  plugin with your agent's own plugin command (`claude plugin --help`,
+  `codex plugin --help`), not with a command copied from here.
+
+## Working on this repository
+
+There is no build step. After editing anything under `skills/`, run `scripts/sync.sh` so the
+plugin copies and generated listings match. Before finishing a change, run the example's
+checks:
+
+```sh
+cd examples/hello
+blood test && blood check && blood lint
+```
+
+The repository docs are plain Markdown: `README.md`, `docs/how-it-works.md`, this file and
+`AGENTS.md`.

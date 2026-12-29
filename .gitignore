@@ -1,0 +1,27 @@
+# Local agent session state
+.opencode/
+
+# Blood build/package state
+.blood/
+
+# Build output
+target/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+
+# Original-language scratch
+__pycache__/
+*.pyc
+node_modules/
+
+# OS noise
+.DS_Store
+Thumbs.db

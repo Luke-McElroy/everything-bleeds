@@ -1,0 +1,31 @@
+namespace hello.pages
+
+// Port of pageWindow in original/paginate.mjs.
+// The recorded cases in cases.jsonl are the ground truth; each one has a test
+// in src/pages_tests.blood named after its case id.
+
+@derive(Copy, Eq, Show) pub struct PageWindow {
+    pub start: u64
+    pub end: u64
+    pub pages: u64
+}
+
+@derive(Copy, Eq, Show) pub enum PageError { PerPageNotPositive, PageBelowOne }
+
+// The original throws `RangeError: <message>`; the port keeps the same words.
+pub fn PageError.message(e: PageError) -> str {
+    match e {
+        PageError.PerPageNotPositive => "RangeError: perPage must be positive",
+        PageError.PageBelowOne => "RangeError: page must be >= 1",
+    }
+}
+
+pub fn page_window(total: u64, page: u64, per_page: u64) -> PageWindow fails { PageError } {
+    if per_page == 0 { fail .PerPageNotPositive }
+    if page < 1 { fail .PageBelowOne }
+    // Math.ceil(total / perPage) written to avoid overflowing total + per_page.
+    let pages = if total == 0 { 0 } else { (total - 1) / per_page + 1 }
+    let start = std.num.min((page - 1) * per_page, total)
+    let end = std.num.min(start + per_page, total)
+    PageWindow { start, end, pages }
+}

@@ -1,0 +1,18 @@
+namespace hello
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total: u64 = 10
+    let page: u64 = 2
+    let per_page: u64 = 3
+    match report(total, page, per_page) {
+        .Ok(line) => std.sys.Stdio.write_out(line)?,
+        .Err(message) => std.sys.Stdio.write_out("error: $message\n")?,
+    }
+}
+
+fn report(total: u64, page: u64, per_page: u64) -> Result<str, str> {
+    match try pages.page_window(total, page, per_page) {
+        .Ok(w) => .Ok("total=$total page=$page per_page=$per_page -> start=${w.start} end=${w.end} pages=${w.pages}\n"),
+        .Err(e) => .Err(e.message()),
+    }
+}

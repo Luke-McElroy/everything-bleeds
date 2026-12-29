@@ -1,0 +1,12 @@
+{"id":"01","fn":"page_window","args":[10,1,3],"ok":{"start":0,"end":3,"pages":4},"note":"first page"}
+{"id":"02","fn":"page_window","args":[10,2,3],"ok":{"start":3,"end":6,"pages":4},"note":"middle page"}
+{"id":"03","fn":"page_window","args":[10,4,3],"ok":{"start":9,"end":10,"pages":4},"note":"last page, partial"}
+{"id":"04","fn":"page_window","args":[10,9,3],"ok":{"start":10,"end":10,"pages":4},"note":"page past the end clamps"}
+{"id":"05","fn":"page_window","args":[10,0,3],"error":"RangeError: page must be >= 1","note":"page below one throws"}
+{"id":"06","fn":"page_window","args":[9,3,3],"ok":{"start":6,"end":9,"pages":3},"note":"exact multiple"}
+{"id":"07","fn":"page_window","args":[1,1,25],"ok":{"start":0,"end":1,"pages":1},"note":"one item, page larger than total"}
+{"id":"08","fn":"page_window","args":[0,1,3],"ok":{"start":0,"end":0,"pages":0},"note":"empty list has zero pages"}
+{"id":"09","fn":"page_window","args":[10,1,0],"error":"RangeError: perPage must be positive","note":"perPage zero throws"}
+{"id":"10","fn":"page_window","args":[7,2,2],"ok":{"start":2,"end":4,"pages":4},"note":"odd total"}
+{"id":"11","fn":"page_window","args":[5,0,0],"error":"RangeError: perPage must be positive","note":"both invalid: perPage is checked first"}
+{"id":"12","fn":"page_window","args":[100,2,100],"ok":{"start":100,"end":100,"pages":1},"note":"page two of a full first page"}

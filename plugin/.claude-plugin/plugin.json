@@ -1,0 +1,22 @@
+{
+  "name": "everything-bleeds",
+  "version": "0.1.0",
+  "description": "Rewrite a program in Blood one piece at a time, and check every piece against the behavior recorded from the original: choose a unit, record what the original does, port it, and test the port against every recorded case. Instructions only: there is no everything-bleeds binary, package or server. Uses the Blood toolchain (blood on PATH).",
+  "author": {
+    "name": "Luke McElroy",
+    "url": "https://github.com/Luke-McElroy"
+  },
+  "homepage": "https://github.com/Luke-McElroy/everything-bleeds",
+  "repository": "https://github.com/Luke-McElroy/everything-bleeds",
+  "license": "MIT",
+  "keywords": [
+    "blood",
+    "blood-lang",
+    "migration",
+    "porting",
+    "rewrite",
+    "cli",
+    "agent-skills"
+  ],
+  "supportUrl": "https://github.com/Luke-McElroy/everything-bleeds/issues"
+}
