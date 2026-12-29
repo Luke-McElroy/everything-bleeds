@@ -17,10 +17,15 @@
   exist it runs `blood run -- sync "$ROOT"` and passes exit 0/1 through; otherwise (or on any other
   exit such as a build error) it falls back to the original shell logic kept verbatim after the
   `FALLBACK` marker
-- **Done when**: `blood check`, `blood lint`, `blood test` pass at the repo root, every line of
-  `cases.jsonl` has a passing test named after its `id` (`case 01`, `case 02`, `case 03`), the
-  built `everything-bleeds` binary's `sync` leaves the git tree clean (no diff in
-  `plugin/`/`directory/`), and `verify` reports ok
+- **Done when**: `blood check`, `blood lint` and `blood test` pass at the repo root; the built
+  `everything-bleeds` binary's `sync` reproduces all 3 recorded cases in `cases.jsonl` end to end
+  (CI's `sync-cases` job runs `python3 scripts/check_sync_cases.py ./everything-bleeds
+  tools/sync/cases.jsonl`, which rebuilds each recorded fixture, runs the built binary's `sync`
+  there and compares exit, stdout, stderr and the produced `plugin/`/`directory/` trees to the
+  recorded case); the built binary's `sync` leaves the git tree clean (no diff in
+  `plugin/`/`directory/`), and `verify` reports ok. There is no `case NN` test under
+  `tools/sync/src/` and no `everything-bleeds gate tools/sync` (that layout does not exist): the
+  recorded cases are checked by the CI replay script, not by a fake gate.
 
 ## Notes
 
@@ -51,9 +56,24 @@ What the recording revealed:
 - **Shim fallback**: the shim treats exit 0 and exit 1 from `blood run -- sync` as the port's
   answers (so case 02's stderr is not duplicated), and falls back to the embedded original on
   any other exit or when `blood`/`package.blood` is absent.
+- **CI replay**: `scripts/check_sync_cases.py` rebuilds each case's scratch root from the case's
+  own `args` (`canonical`, optional `pre`), runs `<binary> sync <root>`, normalizes the scratch
+  root to `<ROOT>` like `record.sh`, and compares exit, stdout, stderr, the `plugin/`/`directory/`
+  trees and `matches_canonical` to `ok` (or to the failing case's `error`, `exit`, `stdout`,
+  `stderr` and `files`). It is the CI `sync-cases` job; run it after building:
+  `python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl`. The original
+  recorder can still be re-run with `./everything-bleeds record tools/sync` (it finds
+  `original/record.sh`).
 
 Open gaps (no case reaches them):
 
+- **Coverage layout:** `tools/sync` is a recording unit, not a Blood package: it has no
+  `package.blood` and no `src/*_tests.blood`, so the 3 cases cannot be named `case 01`/`02`/`03`
+  in `blood test`, and `everything-bleeds coverage`/`gate` cannot run on `tools/sync`. The cases
+  are validated instead by the CI `sync-cases` job replaying them with
+  `scripts/check_sync_cases.py` against the built binary (and that script can be run locally). Do
+  not add a fake gate or synthetic test files under `tools/sync` to make coverage pass; the
+  integration replay is the honest check.
 - File permissions, ownership, symlinks and empty directories inside the canonical skill: the
   recorder compares file contents and paths only (`cp -R` preserves mode; not recorded).
 - Roots whose path contains spaces, quotes or non-ASCII: the recorder's `mktemp -d` root is

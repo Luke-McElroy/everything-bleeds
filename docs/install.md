@@ -160,15 +160,18 @@ named in `TASK.md` (the conventions are in
 [`skills/everything-bleeds/SKILL.md`](../skills/everything-bleeds/SKILL.md)):
 
 ```sh
-everything-bleeds record  <unit-dir>   # run original/record.<ext> twice; recorded: N cases, stable: yes|no
+everything-bleeds record  <unit-dir>   # run original/record.{mjs,py,go,sh} twice; recorded: N cases, stable: yes|no
 everything-bleeds coverage <unit-dir>  # every cases.jsonl id has a case NN test; coverage: X/Y cases
 everything-bleeds gate    <unit-dir>   # coverage + blood test + blood check + blood lint; gate: pass
 everything-bleeds diff-cases <old> <new>  # added, removed, changed case ids between recordings
 ```
 
-`everything-bleeds gate <unit-dir>` exits 1 on any failure; `record` and `coverage` too. Building
-the tool is not required: without it, run the recorder with its own runtime and run the `blood`
-commands directly. Only `sync`, `verify` and `scripts/sync.sh` need this repository's checkout.
+`everything-bleeds gate <unit-dir>` exits 1 on any failure; `record` and `coverage` too. `record`
+only finds `original/record.mjs`, `record.py`, `record.go` and `record.sh`; Rust recorders use the
+manual double run (`cargo run --example record` twice, see
+[`languages/rust.md`](../skills/everything-bleeds/languages/rust.md)). Building the tool is not
+required: without it, run the recorder with its own runtime and run the `blood` commands directly.
+Only `sync`, `verify` and `scripts/sync.sh` need this repository's checkout.
 
 ## Working on this repository
 
@@ -189,5 +192,6 @@ cd examples/hello
 blood test && blood check && blood lint
 ```
 
-The repository docs are plain Markdown: `README.md`, `docs/how-it-works.md`, this file and
-`AGENTS.md`.
+The repository docs are plain Markdown: `README.md`, `docs/how-it-works.md`, this file,
+`docs/upstream-sync.md` (the optional scheduled upstream-sync agent and its human setup
+checklist) and `AGENTS.md`.

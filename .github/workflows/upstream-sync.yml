@@ -1,0 +1,457 @@
+name: Upstream sync
+
+# Weekly (Monday 06:23 UTC) or manual upstream sync: an OpenCode agent triages
+# new commits in erkamyaman/rust-anything, ports Blood-relevant behavior behind
+# the repository's policy and gates, and opens a pull request for human review.
+# The agent never pushes to main and never merges. See docs/upstream-sync.md.
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+# No default permissions; each job requests only what it needs.
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.decide.outputs.proceed }}
+      configured: ${{ steps.decide.outputs.configured }}
+      upstream_sha: ${{ steps.decide.outputs.upstream_sha }}
+      reviewed_through: ${{ steps.decide.outputs.reviewed_through }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide whether to run the upstream sync
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          APP_ID: ${{ vars.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          echo "proceed=false" >> "$GITHUB_OUTPUT"
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+
+          # 1. One open upstream-sync PR at a time (labelled, or on an upstream-sync/ branch).
+          open_prs="$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName,labels \
+            --jq '[.[] | select((.headRefName | startswith("upstream-sync/")) or (((.labels | map(.name)) | index("upstream-sync")) != null))] | length')"
+          if [ "$open_prs" -ge 1 ]; then
+            echo "::notice::upstream-sync: $open_prs open upstream-sync PR(s) already exist; skipping this run"
+            exit 0
+          fi
+
+          # 2. State file watermark and current upstream main.
+          from_sha="$(python3 -c 'import json; print(json.load(open(".github/upstream-state.json", encoding="utf-8"))["reviewed_through"])')"
+          case "$from_sha" in
+            *[!0-9a-f]*|"")
+              echo "::error::upstream-sync: .github/upstream-state.json has an invalid reviewed_through: $from_sha" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#from_sha}" -ne 40 ]; then
+            echo "::error::upstream-sync: .github/upstream-state.json reviewed_through is not a 40-char sha: $from_sha" >&2
+            exit 1
+          fi
+          echo "reviewed_through=$from_sha" >> "$GITHUB_OUTPUT"
+
+          upstream_sha="$(gh api repos/erkamyaman/rust-anything/commits/main --jq .sha)"
+          case "$upstream_sha" in
+            *[!0-9a-f]*|"")
+              echo "::error::upstream-sync: could not read upstream main sha (got: $upstream_sha)" >&2
+              exit 1
+              ;;
+          esac
+          echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
+
+          if [ "$from_sha" = "$upstream_sha" ]; then
+            echo "::notice::upstream-sync: already reviewed through upstream main $upstream_sha; nothing to do"
+            exit 0
+          fi
+          echo "upstream-sync range: $from_sha..$upstream_sha"
+
+          # 3. Configuration: repo vars OPENCODE_MODEL + APP_ID, secrets ANTHROPIC_API_KEY + APP_PRIVATE_KEY.
+          missing=()
+          [ -n "$OPENCODE_MODEL" ] || missing+=("vars.OPENCODE_MODEL")
+          [ -n "$ANTHROPIC_API_KEY" ] || missing+=("secrets.ANTHROPIC_API_KEY")
+          [ -n "$APP_ID" ] || missing+=("vars.APP_ID")
+          [ -n "$APP_PRIVATE_KEY" ] || missing+=("secrets.APP_PRIVATE_KEY")
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::upstream-sync is not configured; missing: ${missing[*]} (see docs/upstream-sync.md)" >&2
+              exit 1
+            fi
+            echo "::warning::upstream-sync setup incomplete; missing ${missing[*]} — skipping this scheduled run (see docs/upstream-sync.md)"
+            exit 0
+          fi
+
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+  agent:
+    name: agent
+    needs: guard
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch upstream main read-only and list commits
+        env:
+          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/erkamyaman/rust-anything.git main:refs/remotes/upstream/main
+          fetched="$(git rev-parse refs/remotes/upstream/main)"
+          if [ "$fetched" != "$UPSTREAM_SHA" ]; then
+            echo "::error::upstream main moved during this run (guard saw $UPSTREAM_SHA, fetched $fetched); rerun next cycle" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/upstream-sync-artifacts"
+          git rev-parse HEAD > "$RUNNER_TEMP/upstream-sync-artifacts/base-commit.txt"
+          git config user.name "upstream-sync-agent"
+          git config user.email "upstream-sync-agent@users.noreply.github.com"
+          git log --format='%H %ad %s' --date=short "$FROM_SHA..refs/remotes/upstream/main" \
+            | tee "$RUNNER_TEMP/upstream-sync-artifacts/upstream-commits.txt"
+
+      - name: Install Blood 0.0.26
+        uses: ./.github/actions/install-blood
+
+      - name: Set up Node for the OpenCode CLI
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install pinned OpenCode CLI
+        run: |
+          set -euo pipefail
+          npm install -g @opencode/cli@2.7.0 --no-audit --no-fund
+          opencode --version
+
+      - name: Run OpenCode agent (read-only, no push credentials)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/upstream-sync-artifacts"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          prompt = Path(".github/upstream-prompt.md").read_text(encoding="utf-8")
+          for key in ("FROM_SHA", "UPSTREAM_SHA"):
+              prompt = prompt.replace("{{" + key + "}}", os.environ[key])
+          (temp / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
+          PY
+          PROMPT="$(cat "$RUNNER_TEMP/agent-prompt.txt")"
+          opencode run --standalone --auto --archived --format json --model "$OPENCODE_MODEL" "$PROMPT" \
+            | tee "$RUNNER_TEMP/upstream-sync-artifacts/opencode-agent.jsonl"
+          cp "$RUNNER_TEMP/agent-prompt.txt" "$RUNNER_TEMP/upstream-sync-artifacts/agent-prompt.txt"
+
+      - name: Collect artifacts (patch, triage, agent log, commits)
+        if: always()
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/upstream-sync-artifacts"
+          mkdir -p "$out"
+          touch "$out/upstream-commits.txt" "$out/opencode-agent.jsonl"
+          if [ -f "$out/base-commit.txt" ]; then
+            base="$(cat "$out/base-commit.txt")"
+          else
+            base="$(git rev-parse HEAD)"
+          fi
+          # Stage everything the agent changed, except upstream-triage.md: its
+          # text goes into the PR body, never into the commit. Diff against the
+          # checkout's starting commit so any internal snapshots the agent makes
+          # do not hide or duplicate its edits.
+          git add -A
+          git reset -q -- upstream-triage.md 2>/dev/null || true
+          git rm --cached -q --ignore-unmatch upstream-triage.md 2>/dev/null || true
+          git diff --cached "$base" --binary -- . ':(exclude)upstream-triage.md' > "$out/patch.diff"
+          git diff --cached "$base" --stat -- . ':(exclude)upstream-triage.md' > "$out/patch-summary.txt"
+          if [ -f upstream-triage.md ]; then
+            cp upstream-triage.md "$out/upstream-triage.md"
+          else
+            echo "Agent produced no upstream-triage.md." > "$out/upstream-triage.md"
+          fi
+          ls -la "$out"
+
+      - name: Upload upstream sync artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-sync
+          path: ${{ runner.temp }}/upstream-sync-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+
+  policy:
+    name: policy
+    needs: agent
+    if: needs.guard.outputs.proceed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout default branch (clean, full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download agent artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-sync
+          path: ${{ runner.temp }}/upstream-sync
+
+      - name: Copy agent artifacts into evidence
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          mkdir -p "$ev"
+          cp "$RUNNER_TEMP/upstream-sync/patch.diff" "$ev/patch.diff"
+          cp "$RUNNER_TEMP/upstream-sync/patch-summary.txt" "$ev/patch-summary.txt"
+          cp "$RUNNER_TEMP/upstream-sync/upstream-triage.md" "$ev/upstream-triage.md"
+          cp "$RUNNER_TEMP/upstream-sync/opencode-agent.jsonl" "$ev/opencode-agent.jsonl"
+          cp "$RUNNER_TEMP/upstream-sync/upstream-commits.txt" "$ev/upstream-commits.txt"
+
+      - name: Apply patch and state bump on a candidate commit
+        env:
+          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
+        run: |
+          set -euo pipefail
+          git checkout -b upstream-sync-policy
+          if [ -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
+            git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
+          else
+            echo "agent patch is empty (state-only change)"
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          p = Path(".github/upstream-state.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          if data.get("reviewed_through") != os.environ["FROM_SHA"]:
+              raise SystemExit(
+                  f"upstream-state.json reviewed_through {data.get('reviewed_through')!r} "
+                  f"!= guard reviewed_through {os.environ['FROM_SHA']!r}; main moved"
+              )
+          data["reviewed_through"] = os.environ["UPSTREAM_SHA"]
+          p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+          git config user.name "upstream-sync-policy"
+          git config user.email "upstream-sync-policy@users.noreply.github.com"
+          git add -A
+          git commit -m "upstream-sync candidate (policy and gates)"
+
+      - name: Check PR change policy against origin/main...HEAD
+        run: |
+          set -euo pipefail
+          bash scripts/check-pr-policy.sh origin/main | tee "$RUNNER_TEMP/evidence/policy.txt"
+
+      - name: Install Blood 0.0.26
+        uses: ./.github/actions/install-blood
+
+      - name: Build everything-bleeds
+        run: blood build -o everything-bleeds .
+
+      - name: Run gates and record evidence
+        run: |
+          set -uo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          : > "$ev/gates.txt"
+          summary="$ev/gate-summary.md"
+          {
+            echo "## Gate summary (policy job on the patched candidate)"
+            echo
+          } > "$summary"
+          status=0
+          run_check() {
+            label="$1"
+            shift
+            echo "--- $label ---" >> "$ev/gates.txt"
+            "$@" > "$ev/last.txt" 2>&1
+            rc=$?
+            cat "$ev/last.txt" >> "$ev/gates.txt"
+            if [ "$rc" -eq 0 ]; then
+              echo "- $label: pass" >> "$summary"
+            else
+              echo "- $label: FAIL (exit $rc; see gates.txt)" >> "$summary"
+              status=1
+            fi
+          }
+          run_check "./everything-bleeds verify" ./everything-bleeds verify
+          run_check "./everything-bleeds gate --allow-no-cases ." ./everything-bleeds gate --allow-no-cases .
+          run_check "./everything-bleeds gate examples/hello" ./everything-bleeds gate examples/hello
+          run_check "python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl" python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl
+          rm -f "$ev/last.txt"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::gates failed on the agent patch; see the upstream-policy-evidence artifact" >&2
+          fi
+          exit "$status"
+
+      - name: Upload policy evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-policy-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish:
+    name: publish
+    needs: [guard, agent, policy]
+    if: needs.guard.outputs.proceed == 'true' && needs.agent.result == 'success' && needs.policy.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout default branch (clean, no persisted credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download agent artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-sync
+          path: ${{ runner.temp }}/upstream-sync
+
+      - name: Download policy evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-policy-evidence
+          path: ${{ runner.temp }}/upstream-policy-evidence
+
+      - name: Mint GitHub App token (contents + pull requests only)
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Apply agent patch, bump state, commit (no triage in commit)
+        env:
+          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          if [ -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
+            git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
+          else
+            echo "agent patch is empty (state-only PR)"
+          fi
+          # The triage note goes in the PR body, never in the commit.
+          rm -f upstream-triage.md
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          p = Path(".github/upstream-state.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          if data.get("reviewed_through") != os.environ["FROM_SHA"]:
+              raise SystemExit(
+                  f"upstream-state.json reviewed_through {data.get('reviewed_through')!r} "
+                  f"!= guard reviewed_through {os.environ['FROM_SHA']!r}; main moved, not publishing"
+              )
+          data["reviewed_through"] = os.environ["UPSTREAM_SHA"]
+          p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::nothing to commit after applying the patch and state bump" >&2
+            exit 1
+          fi
+          git commit -m "upstream-sync: review erkamyaman/rust-anything to ${UPSTREAM_SHA:0:7}"
+          BRANCH="upstream-sync/$(date -u +%Y-%m-%d)-${UPSTREAM_SHA:0:7}"
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+          git show --stat --oneline HEAD
+
+      - name: Push branch with the GitHub App token
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Create upstream-sync pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
+        run: |
+          set -euo pipefail
+          triage="$RUNNER_TEMP/upstream-sync/upstream-triage.md"
+          summary="$RUNNER_TEMP/upstream-policy-evidence/gate-summary.md"
+          body="$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Agent-generated — requires human review; do not merge without reading triage."
+            echo
+            echo "Upstream range: ${FROM_SHA}..${UPSTREAM_SHA} (erkamyaman/rust-anything). The state file advances to ${UPSTREAM_SHA}."
+            echo
+            echo "## Upstream triage"
+            echo
+            if [ -f "$triage" ]; then cat "$triage"; else echo "Agent produced no upstream-triage.md."; fi
+            echo
+            echo "## Gate summary"
+            echo
+            if [ -f "$summary" ]; then cat "$summary"; else echo "Gate summary not available; see workflow evidence."; fi
+            echo
+            echo "Full policy and gate output is attached to the workflow run as the upstream-policy-evidence artifact."
+          } > "$body"
+          gh label create upstream-sync --repo "$GITHUB_REPOSITORY" --force --color "0e8a16" \
+            --description "Agent-generated upstream sync PR; requires human review"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "upstream-sync: ${FROM_SHA:0:7}..${UPSTREAM_SHA:0:7}" \
+            --body-file "$body" --label upstream-sync

@@ -13,7 +13,9 @@ runs those plus a one-test-per-case coverage check), with one passing test per r
 **Honest scope of v1.** This skill is instructions and file conventions, plus one small checker
 CLI, `everything-bleeds`, built from this repository (a Blood package at its root). The checker
 works on the `cases.jsonl` convention this skill defines: `record <unit>` runs the original's
-recorder twice and reports how many cases it wrote and whether they were stable, `coverage <unit>`
+recorder twice and reports how many cases it wrote and whether they were stable (it supports
+`original/record.mjs`, `record.py`, `record.go` and `record.sh` only; Rust recorders are run
+manually — see [languages/rust.md](languages/rust.md)), `coverage <unit>`
 lists recorded ids with no matching `case NN` test, `diff-cases <old> <new>` shows ids added,
 removed or changed between two recordings, and `gate <unit>` runs coverage plus `blood test`,
 `blood check` and `blood lint` in one command. It is optional: if the tool is not built or on
@@ -96,9 +98,13 @@ writing any code:
 
 You write the recorder, and it is the only thing that writes `cases.jsonl`. To run it, prefer the
 checker when the tool built from this repository is on `PATH`: `everything-bleeds record <unit-dir>`
-runs `original/record.<ext>` twice, prints the case count and whether both runs matched, and
-exits 1 if the recorder fails or the two runs differ. Without the tool, run the recorder with the
-source language's runtime yourself (below). A unit directory mirrors
+runs `original/record.mjs`, `original/record.py`, `original/record.go` or `original/record.sh`
+(in that order; those four extensions only) twice, prints the case count and whether both runs
+matched, and exits 1 if the recorder fails or the two runs differ. **Rust recorders are not
+supported by `everything-bleeds record`** (`original/record.rs` is never found): run the Rust
+recorder twice yourself with `cargo run --example record` and compare the two `cases.jsonl`
+outputs, as [languages/rust.md](languages/rust.md) says. Without the tool, run the recorder with
+the source language's runtime yourself (below). A unit directory mirrors
 [examples/hello/](https://github.com/Luke-McElroy/everything-bleeds/tree/main/examples/hello):
 
 ```text
@@ -125,9 +131,12 @@ What to record:
 - IDs are stable ("01", "02", ...). Never renumber or delete an existing id without the user's
   approval: that changes the recording. Adding a case means adding its input to the recorder and
   running it again.
-- Run the recorder with `everything-bleeds record <unit-dir>`, or without the tool with the
-  source language's runtime (`node original/record.mjs`, `python3 original/record.py`,
-  `go run original/record.go`, `cargo run --bin record`). Either way it runs twice and the two
+- Run the recorder with `everything-bleeds record <unit-dir>` (recorders named `record.mjs`,
+  `record.py`, `record.go` or `record.sh` only), or without the tool with the source language's
+  runtime (`node original/record.mjs`, `python3 original/record.py`,
+  `go run original/record.go`). For Rust, `everything-bleeds record` does not apply: run
+  `cargo run --example record` twice yourself and compare the two `cases.jsonl` files
+  ([languages/rust.md](languages/rust.md)). Either way it runs twice and the two
   runs are compared: an input whose original answer is not stable (clock, randomness, hash order)
   is not a case until the recorder pins it (fixed clock, fixed seed) or drops it. With the tool,
   a `stable: no` line means the two runs wrote different `cases.jsonl`; fix the recorder before

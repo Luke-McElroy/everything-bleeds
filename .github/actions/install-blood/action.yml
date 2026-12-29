@@ -1,0 +1,141 @@
+name: Install Blood
+description: Install pinned Blood 0.0.26 from GitHub Releases with SHA-256 verification, and check clang 16+.
+
+# Pinned release: v0.0.26 (https://github.com/anomalyco/blood/releases/tag/v0.0.26).
+# This action never uses "latest" and never runs `blood update`. To bump the
+# version, change VERSION and the three SHA-256 digests from that release's
+# SHA256SUMS.txt in the same change.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.26 (SHA-256 verified)
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERSION="0.0.26"
+        TAG="v$VERSION"
+
+        # Digests from the v0.0.26 release SHA256SUMS.txt, fetched and pinned
+        # 2026-12-29:
+        #   https://github.com/anomalyco/blood/releases/download/v0.0.26/SHA256SUMS.txt
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)
+            ASSET="blood-$VERSION-linux-x86_64.tar.gz"
+            SHA256="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+            ;;
+          Linux-aarch64)
+            ASSET="blood-$VERSION-linux-arm64.tar.gz"
+            SHA256="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
+            ;;
+          Darwin-arm64)
+            ASSET="blood-$VERSION-macos-arm64.tar.gz"
+            SHA256="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
+            ;;
+          *)
+            echo "::error::install-blood: no prebuilt Blood $VERSION archive for $(uname -s) $(uname -m) (supported: Linux x86_64/arm64, macOS arm64; Intel macOS is cross-compile only)" >&2
+            exit 1
+            ;;
+        esac
+
+        BASE_URL="https://github.com/anomalyco/blood/releases/download/$TAG"
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/blood-install.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        archive="$work/$ASSET"
+        sums="$work/SHA256SUMS.txt"
+
+        echo "Downloading $BASE_URL/$ASSET"
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$archive" "$BASE_URL/$ASSET"
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$sums" "$BASE_URL/SHA256SUMS.txt"
+
+        # 1) The release's own SHA256SUMS.txt must list the pinned digest.
+        listed="$(awk -v name="$ASSET" '$2 == name { print tolower($1) }' "$sums")"
+        if [ "$listed" != "$SHA256" ]; then
+          echo "::error::install-blood: SHA256SUMS.txt digest for $ASSET (${listed:-missing}) does not match the pinned digest $SHA256" >&2
+          exit 1
+        fi
+
+        # 2) The downloaded archive must hash to the pinned digest.
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual="$(sha256sum "$archive" | awk '{ print tolower($1) }')"
+        else
+          actual="$(shasum -a 256 "$archive" | awk '{ print tolower($1) }')"
+        fi
+        if [ "$actual" != "$SHA256" ]; then
+          echo "::error::install-blood: SHA-256 mismatch for $ASSET: got $actual, expected $SHA256" >&2
+          exit 1
+        fi
+        echo "SHA-256 ok: $ASSET $actual"
+
+        # Reject absolute paths and parent-directory segments before extracting.
+        if tar -tzf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+          echo "::error::install-blood: $ASSET contains an unsafe archive member" >&2
+          exit 1
+        fi
+
+        # Unpack into a staging directory under the toolchain root, then publish
+        # under ~/.blood/toolchains/v0.0.26 with the same layout as the Blood
+        # installer (blood and std-store/ side by side, bin/blood -> default/blood).
+        root="$HOME/.blood"
+        mkdir -p "$root/toolchains" "$root/bin"
+        stage="$work/stage"
+        mkdir -p "$stage"
+        tar -xzf "$archive" -C "$stage"
+        if [ ! -f "$stage/blood" ] || [ ! -d "$stage/std-store" ]; then
+          echo "::error::install-blood: $ASSET did not unpack blood and std-store/ side by side" >&2
+          exit 1
+        fi
+        rm -rf "$root/toolchains/$TAG"
+        mv "$stage" "$root/toolchains/$TAG"
+        ln -sfn "toolchains/$TAG" "$root/default"
+        ln -sfn "../default/blood" "$root/bin/blood"
+        if [ -f "$root/toolchains/$TAG/blood-dev" ]; then
+          ln -sfn "../default/blood-dev" "$root/bin/blood-dev"
+        fi
+
+        export PATH="$root/bin:$PATH"
+        echo "$root/bin" >> "$GITHUB_PATH"
+        got="$(blood --version)"
+        echo "$got"
+        case "$got" in
+          "blood $VERSION "*) ;;
+          *)
+            echo "::error::install-blood: expected Blood $VERSION, got: $got" >&2
+            exit 1
+            ;;
+        esac
+
+    - name: Check clang 16+
+      shell: bash
+      run: |
+        set -euo pipefail
+        find_clang() {
+          for cand in clang clang-20 clang-19 clang-18 clang-17 clang-16; do
+            command -v "$cand" >/dev/null 2>&1 || continue
+            line="$("$cand" --version 2>/dev/null | head -n 1 || true)"
+            major="$(printf '%s\n' "$line" | grep -Eo '[0-9]+' | head -n 1 || true)"
+            if [ -n "$major" ] && [ "$major" -ge 16 ]; then
+              echo "$cand: $line"
+              return 0
+            fi
+          done
+          return 1
+        }
+
+        if found="$(find_clang)"; then
+          echo "clang ok: $found"
+          exit 0
+        fi
+
+        if [ "$(uname -s)" = "Linux" ]; then
+          echo "clang 16+ not found; installing clang with apt-get"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang
+          if found="$(find_clang)"; then
+            echo "clang ok: $found"
+            exit 0
+          fi
+        fi
+
+        echo "::error::install-blood: clang 16+ is required to compile Blood code and was not found (set BLOOD_CC if it lives off PATH)" >&2
+        exit 1

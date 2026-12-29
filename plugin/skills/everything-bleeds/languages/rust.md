@@ -116,9 +116,10 @@ the Blood tests named after each case id are the gate.
 ## Recording
 
 - The original is Rust, so the recorder is a small Rust program that lives *in the original* (e.g.
-  `original/record.rs` as a `[[example]]` named `record`, or a `examples/record.rs` in the original
-  crate; it is never part of the Blood package). It calls the unit for each input and prints one
-  JSON line per case to `cases.jsonl`, same shape as `examples/hello/original/record.mjs`:
+  `original/record.rs` declared as a `[[example]]` named `record` with an explicit `path`, or
+  `examples/record.rs` in the original crate; it is never part of the Blood package). It calls the
+  unit for each input and prints one JSON line per case to `cases.jsonl`, same shape as
+  `examples/hello/original/record.mjs`:
 
   ```json
   {"id":"05","fn":"page_window","args":[10,0,3],"error":"RangeError: page must be >= 1","note":"..."}
@@ -126,9 +127,16 @@ the Blood tests named after each case id are the gate.
   ```
 
   Write the JSON yourself (`format!`, escaping strings) or with a serializer the original already
-  depends on. Run it with the original's toolchain (`cargo run --example record` inside the
-  original crate) **before** writing the port. Never edit `cases.jsonl` by hand; to add a case, add
-  its input and run the recorder again.
+  depends on. **Recorder support (manual fallback):** the `everything-bleeds record` checker only
+  finds `original/record.mjs`, `record.py`, `record.go` and `record.sh`; it does not support Rust
+  recorders, so a Rust unit uses the documented manual double run. Run the recorder **twice** with
+  the original's toolchain (`cargo run --example record` inside the original crate, standardizing
+  on `--example record`, not a `--bin`), saving each run's `cases.jsonl`, and compare the two files
+  byte for byte. A difference means the recording is unstable (clock, randomness, hash order):
+  pin it or drop the input before porting. Then restore the stable `cases.jsonl` and run
+  `everything-bleeds diff-cases <old> <new>` yourself if you kept the previous copy. Run it
+  **before** writing the port. Never edit `cases.jsonl` by hand; to add a case, add its input and
+  run the recorder again.
 - `Err` paths record `"error": "<the Display text>"`; panics are wrapped in `std::panic::catch_unwind`
   and recorded as `{"id":...,"fn":...,"args":...,"panic":"<message>","note":...}` so the port has a
   defined target. Record the profile the user ships: debug and release differ on overflow.

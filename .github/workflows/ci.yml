@@ -1,0 +1,188 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# No default permissions: every job asks for exactly what it reads.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  policy-diff:
+    name: policy-diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check PR change policy
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+          else
+            # push to main: compare against the parent commit
+            base="$(git rev-parse HEAD^)"
+          fi
+          bash scripts/check-pr-policy.sh "$base"
+
+  gate:
+    name: gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.26
+        uses: ./.github/actions/install-blood
+
+      - name: Build everything-bleeds
+        run: blood build -o everything-bleeds .
+
+      - name: Verify generated skill copies
+        run: ./everything-bleeds verify
+
+      - name: Gate root package (no recorded cases)
+        run: ./everything-bleeds gate --allow-no-cases .
+
+      - name: Gate worked example
+        run: ./everything-bleeds gate examples/hello
+
+      - name: Build worked example
+        working-directory: examples/hello
+        run: blood build
+
+  sync-cases:
+    name: sync-cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.26
+        uses: ./.github/actions/install-blood
+
+      - name: Build everything-bleeds
+        run: blood build -o everything-bleeds .
+
+      - name: Replay recorded sync cases against the built CLI
+        run: python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl
+
+  mutation-selftest:
+    name: mutation-selftest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.26
+        uses: ./.github/actions/install-blood
+
+      - name: Build everything-bleeds
+        run: blood build -o everything-bleeds .
+
+      - name: Unclamped page_window must fail the gate
+        run: |
+          python3 - <<'PY'
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          repo = Path.cwd()
+          binary = (repo / "everything-bleeds").resolve()
+          src = repo / "examples" / "hello"
+          tmp = Path(tempfile.mkdtemp(prefix="mutation-selftest-"))
+          try:
+              control = tmp / "hello-control"
+              mutant = tmp / "hello-mutant"
+              ignore = shutil.ignore_patterns(".blood", "hello", "*.exe", "*.o", "*.a", "*.so", "*.dylib", "*.dll")
+              shutil.copytree(src, control, ignore=ignore)
+              shutil.copytree(src, mutant, ignore=ignore)
+
+              # Control: the unmodified example passes the gate.
+              before = subprocess.run(
+                  [str(binary), "gate", str(control)],
+                  capture_output=True,
+                  text=True,
+              )
+              print("--- control gate (expect pass) ---")
+              print(before.stdout, end="")
+              if before.stderr:
+                  print(before.stderr, end="", file=sys.stderr)
+              if before.returncode != 0 or "gate: pass" not in before.stdout:
+                  print("mutation-selftest: FAIL: unmodified example did not pass the gate", file=sys.stderr)
+                  sys.exit(1)
+
+              # Mutant: remove the clamp on start in page_window (case 04).
+              pages = mutant / "src" / "pages.blood"
+              text = pages.read_text()
+              old = "    let start = std.num.min((page - 1) * per_page, total)\n"
+              new = "    let start = (page - 1) * per_page\n"
+              if text.count(old) != 1:
+                  print("mutation-selftest: FAIL: could not find the clamp line in src/pages.blood", file=sys.stderr)
+                  sys.exit(1)
+              pages.write_text(text.replace(old, new))
+
+              after = subprocess.run(
+                  [str(binary), "gate", str(mutant)],
+                  capture_output=True,
+                  text=True,
+              )
+              output = after.stdout + after.stderr
+              print("--- mutant gate (expect fail on case 04) ---")
+              print(after.stdout, end="")
+              if after.stderr:
+                  print(after.stderr, end="", file=sys.stderr)
+
+              problems = []
+              if after.returncode == 0:
+                  problems.append("gate exited 0 for the unclamped port")
+              if "gate: fail" not in after.stdout:
+                  problems.append("output lacks 'gate: fail'")
+              if "FAIL: blood test" not in after.stdout:
+                  problems.append("output lacks 'FAIL: blood test'")
+              if "case 04" not in output:
+                  problems.append("output does not name case 04 (the clamp case)")
+              if problems:
+                  print("mutation-selftest: FAIL: " + "; ".join(problems), file=sys.stderr)
+                  sys.exit(1)
+              print("mutation-selftest: pass (unmodified example passes; unclamped port fails gate on case 04)")
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          PY
