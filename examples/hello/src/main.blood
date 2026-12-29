@@ -1,13 +1,35 @@
 namespace hello
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { std.sys.Stdio } {
     let total: u64 = 10
     let page: u64 = 2
     let per_page: u64 = 3
     match report(total, page, per_page) {
-        .Ok(line) => std.sys.Stdio.write_out(line)?,
-        .Err(message) => std.sys.Stdio.write_out("error: $message\n")?,
+        .Ok(line) => match write_out(line) {
+            .Ok(()) => 0,
+            .Err(message) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            },
+        },
+        .Err(message) => match write_out("error: $message\n") {
+            .Ok(()) => 1,
+            .Err(error) => {
+                std.sys.Stdio.eprintln(error)
+                1
+            },
+        },
     }
+}
+
+fn write_out(text: str) -> Result<(), str> needs { std.sys.Stdio } {
+    try { .Ok(std.sys.Stdio.write_out(text)?) } catch { e => .Err(std.text.show(e)) }
 }
 
 fn report(total: u64, page: u64, per_page: u64) -> Result<str, str> {

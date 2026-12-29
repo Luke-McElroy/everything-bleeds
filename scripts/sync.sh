@@ -10,9 +10,10 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 # Delegation: run the Blood port from the root package. Exit 0 (synced) and
-# exit 1 (the recorded "missing" failure) are the port's own results and are
-# passed straight through; any other exit (build error, crash, missing blood
-# binary or root package) falls through to the original shell logic.
+# exit 1 are passed straight through as this script's own status — including a
+# `blood run` that exits 1 on a build error or other failure. Only any other
+# exit (2+, e.g. usage error or crash), or a missing blood binary or root
+# package (which skips this block), falls through to the original shell logic.
 if command -v blood >/dev/null 2>&1 && [ -f "$ROOT/package.blood" ]; then
     rc=0
     (cd "$ROOT" && blood run -- sync "$ROOT") || rc=$?

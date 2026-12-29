@@ -1,6 +1,6 @@
 # How it works
 
-How Everything Bleeds checks a Blood port, what each step decides, and where its limits are. Back to the [README](../README.md). Setup: [docs/install.md](install.md). Worked examples: [examples/hello](../examples/hello) (toy unit) and [examples/ccwc](../examples/ccwc) (real program).
+How Everything Bleeds checks a Blood port, what each step decides, and where its limits are. Back to the [README](../README.md). Setup: [docs/install.md](install.md). Worked example: [examples/hello](../examples/hello).
 
 ## The pipeline
 
@@ -16,7 +16,9 @@ fails with. `port` is the Blood implementation in `src/`. `blood test` replays e
 case against the port. `blood check` and `blood lint` are Blood's own gates. The loop is done
 when `blood test`, `blood check` and `blood lint` all pass and every recorded case has a
 passing test; `everything-bleeds gate <unit-dir>` runs those checks plus that coverage check in
-one command. Callers keep the original beside the port until you say cut over.
+one command. `gate` requires `cases.jsonl`; only `gate --allow-no-cases <unit-dir>` skips that
+requirement (for a package with no recorded cases) and prints `coverage: skipped (no
+cases.jsonl)`. Callers keep the original beside the port until you say cut over.
 
 `blood --help` and `blood guide` are the reference for Blood's commands. The repository's own
 tool, `everything-bleeds`, is a small Blood CLI. It keeps the
@@ -30,7 +32,7 @@ for an agent.
 ## Codebase
 
 The repository is written in Blood and checked by its own loop: the sync tool is a Blood port
-tested against recorded cases, and the two worked examples are further recordings.
+tested against recorded cases, and the worked example is a further recording.
 
 | Path | What it is |
 | --- | --- |
@@ -39,12 +41,11 @@ tested against recorded cases, and the two worked examples are further recording
 | [`skills/everything-bleeds/`](../skills/everything-bleeds) | The canonical skill: `SKILL.md`, `whole-app.md`, `new-app.md` and `languages/`. Edit here. |
 | [`plugin/`](../plugin), [`directory/`](../directory) | Generated copies of the skill, written by `sync`. Do not edit by hand. |
 | [`scripts/sync.sh`](../scripts/sync.sh) | Shim that calls the Blood tool, so existing habits keep working. |
-| [`examples/hello/`](../examples/hello) | The toy worked port: Node `pageWindow` recorded into 12 cases (`examples/hello/cases.jsonl`, ground truth for `page_window`) and ported to Blood. |
-| [`examples/ccwc/`](../examples/ccwc) | The real-program worked port: a pinned `goccwc` go `wc` clone (188 lines, MIT) recorded into 22 cases (`examples/ccwc/cases.jsonl`, ground truth for the `ccwc` port) and rewritten in Blood. |
+| [`examples/hello/`](../examples/hello) | The worked port: Node `pageWindow` recorded into 12 cases (`examples/hello/cases.jsonl`, ground truth for `page_window`) and ported to Blood. |
 
-`tools/sync/cases.jsonl` is the ground truth for the sync port, `examples/hello/cases.jsonl` for
-the `page_window` port, and `examples/ccwc/cases.jsonl` for the `ccwc` port. None is edited by
-hand; changing one means changing the recorder and re-recording.
+`tools/sync/cases.jsonl` is the ground truth for the sync port and `examples/hello/cases.jsonl`
+for the `page_window` port. Neither is edited by hand; changing one means changing the recorder
+and re-recording.
 
 ## The loop
 
@@ -52,13 +53,13 @@ hand; changing one means changing the recorder and re-recording.
 | --- | --- | --- |
 | 0. Profile | `blood profile <entry>` | Where a Blood build spends its time (`--lines`, `--callers`, `--alloc`, `--against CMD`). Use it to find hot code worth moving; code that is not hot is not worth porting. |
 | 1. Read and plan | `blood map --outline`, `blood show --docs <sym>`, your editor | Read the original unit, list its entry points, inputs and failure modes, and pick one unit you can verify on its own. Write the task for the port (`TASK.md`, like the one in [examples/hello](../examples/hello/TASK.md)): unit, end state, recorded behavior, port files, done criteria, known gaps. |
-| 2. Record | `everything-bleeds record <unit-dir>`, or a script you keep beside the original (`original/record.mjs` in the example) run with its runtime | Runs the original on a chosen list of inputs and writes one line per case to `cases.jsonl`: `{id, fn, args, ok}` or `{id, fn, args, error}`. Choose boundaries, empty and zero, one past the end, both-invalid ordering, and every branch. `everything-bleeds record` runs the recorder twice and prints `recorded: N cases` and `stable: yes` or `no`; without the tool, run it twice yourself: `node original/record.mjs`. |
+| 2. Record | `everything-bleeds record <unit-dir>`, or a script you keep beside the original (`original/record.mjs` in the example) run with its runtime | Runs the original on a chosen list of inputs and writes one line per case to `cases.jsonl`: `{id, fn, args, ok}` or `{id, fn, args, error}`. Choose boundaries, empty and zero, one past the end, both-invalid ordering, and every branch. `everything-bleeds record` snapshots any previous `cases.jsonl`, deletes it before each of the two recorder runs and requires the recorder to recreate it, then prints `recorded: N cases`, `stable: yes` or `no`, and `changed since previous: A added, R removed, C changed` (or `previous: none` when there was no prior file). On a recorder failure, missing recreation, malformed recording or unstable pair of runs it restores the previous `cases.jsonl` byte-for-byte (or removes a partial new one) and exits 1. Without the tool, run the recorder twice yourself: `node original/record.mjs`. |
 | 3. Port | `src/<unit>.blood` | Write the Blood version. Give each public item `pub`, state effects with `needs` and `fails`, and keep the recorded error text reachable (the example's `PageError.message`). `blood guide language`, `blood guide effects` and `blood guide std` are offline references. |
 | 3. Tests | `src/<unit>_tests.blood` | One test per recorded case, named after its case id (`test "case 04: ..."`). `blood test` runs sibling `*_tests.blood` files against the code they reach. |
 | 4. Test | `blood test` | The main verification step. A fresh run over the example reports `picked=12 passed=12 failed=0`. A failure names the test and the source line. |
 | 5. Check | `blood check` | Compiler and effect checks: types, `needs`/`fails`, ownership. |
 | 6. Lint | `blood lint` (preview fixes with `blood lint --fix --dry-run`) | Style, naming and dead-code findings. |
-| 6b. Gate | `everything-bleeds gate <unit-dir>` (falls back to `blood test`, `blood check`, `blood lint`) | One command for coverage, test, check and lint; exits 1 on any failure and ends with `gate: pass`. `coverage` alone prints missing case ids and `coverage: X/Y cases`. `diff-cases <old> <new>` lists added, removed and changed ids between recordings and exits 1 if any differ. |
+| 6b. Gate | `everything-bleeds gate <unit-dir>` (falls back to `blood test`, `blood check`, `blood lint`) | One command for coverage, then `blood test`, `blood check` and `blood lint` in that order. The unit directory and its `package.blood` must exist (`gate: missing <path>` otherwise), `blood` is checked once before the steps, and every runtime path ends with `gate: pass` or `gate: fail`. `cases.jsonl` is required unless `--allow-no-cases` is passed with no cases file (`coverage: skipped (no cases.jsonl)`); unknown flags or a wrong argument count exit 2. A failing child step prints its full captured stdout and stderr in labelled blocks and the remaining steps still run; preflight, coverage and missing-package failures stop the gate. `coverage` alone strictly parses `cases.jsonl` (every line exactly one JSON object with one non-empty string `id`): malformed lines, duplicate ids and an empty file fail (`malformed: <path> line N`, `duplicate: case NN`, `empty: <path>`), only real `test "case NN"` declarations count (comments and strings are ignored) and duplicate test ids fail (`duplicate test: case NN`). It prints missing case ids and `coverage: X/Y cases`; it proves the case-id-to-test-name mapping, not that a test's assertions are meaningful. `diff-cases <old> <new>` lists added, removed and changed ids between recordings and exits 1 if any differ. |
 | 7. Build | `blood build` (release: `blood build --release`), `blood run` | Compile the package to its binary and run it. The example builds `hello` and prints `total=10 page=2 per_page=3 -> start=3 end=6 pages=4`. |
 | 8. Bench | `blood bench` (`-k SUBSTR`, `--compare REF`), `blood profile` | Time Blood benchmarks and compare a port against a reference before claiming it is faster. |
 
@@ -155,14 +156,11 @@ packages are unaudited — do not hold keys or terminate TLS with a port you can
 
 ## Working example
 
-Two examples show the whole loop without an agent. [`examples/hello`](../examples/hello) is the toy
+One example shows the whole loop without an agent. [`examples/hello`](../examples/hello) is the toy
 unit: a Node original (`original/paginate.mjs`), its recording script, 12 cases, the Blood port, 12
-tests, a `TASK.md` and a `package.blood`. [`examples/ccwc`](../examples/ccwc) is the real program:
-a pinned `goccwc` Go `wc` clone (188 lines), its recording script, 22 cases that keep the original's
-quirks (leading-space word counting, the multi-file `total` line), the Blood port and its tests.
-The same gate applies to both.
+tests, a `TASK.md` and a `package.blood`.
 
-The walkthrough below uses `hello`; `examples/ccwc` gates the same way with 22 cases instead of 12.
+The walkthrough below uses `hello`.
 
 ```sh
 git clone https://github.com/Luke-McElroy/everything-bleeds
@@ -192,12 +190,17 @@ everything-bleeds gate .     # coverage + blood test + blood check + blood lint
 ```text
 recorded: 12 cases
 stable: yes
+changed since previous: 0 added, 0 removed, 0 changed
 coverage: 12/12 cases
+ok: blood test
+ok: blood check
+ok: blood lint
 gate: pass
 ```
 
-`gate` also prints the output of `blood test`, `blood check` and `blood lint`; `gate: pass` is its
-final line, and it exits 1 on any failure.
+`gate` prints `ok: blood <step>` for each passing step; a failing step prints its full captured
+stdout and stderr in labelled blocks. `gate: pass` or `gate: fail` is its final line, and it exits
+1 on any failure.
 
 ### Catch a mistake in the port
 

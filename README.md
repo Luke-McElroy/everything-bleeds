@@ -2,14 +2,17 @@
   <img src="assets/banner.jpg" alt="Everything Bleeds: a red blood drop over a circuit board" width="1400" height="600" style="max-width:100%;height:auto;">
 </p>
 
-<h1 align="center">Everything Bleeds</h1>
+<h1 align="center"><img src="assets/icon.png" alt="" width="64" height="64" align="absmiddle"> Everything Bleeds</h1>
 
 <p align="center"><b>Check a Blood port against the program it replaces.</b></p>
 
+<p align="center">Record the original. Port it to Blood. Gate every unit.</p>
+
 <p align="center">
 <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
-<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood-0.0.26-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Built for Blood"></a>
+<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood_tested-0.0.26-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Tested with Blood 0.0.26"></a>
 <a href="https://github.com/Luke-McElroy/everything-bleeds/stargazers"><img src="https://img.shields.io/github/stars/Luke-McElroy/everything-bleeds?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/Luke-McElroy/everything-bleeds/commits"><img src="https://img.shields.io/github/last-commit/Luke-McElroy/everything-bleeds?style=flat&colorA=111111&colorB=b34a1a" alt="Last commit"></a>
 <img src="https://img.shields.io/badge/status-pre--alpha-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Pre-alpha">
 </p>
 
@@ -30,11 +33,23 @@ verdict comes from the original's own answers instead of the agent's memory. It 
 
 Everything Bleeds is used through a coding agent. Copy a prompt, paste it to yours — it will read this repo's docs and set itself up.
 
+| You want to | Prompt |
+| --- | --- |
+| Set the skill up in a project | [Install it](#install-it) |
+| Port one file or function and prove it | [Port one unit](#port-one-unit) |
+| Port an existing app without breaking it | [Port a whole app](#port-a-whole-app) |
+| Start something new in Blood | [Start a new app](#start-a-new-app) |
+| Decide whether a port is worth it first | [Is it worth porting?](#is-it-worth-porting) |
+
+<a id="install-it"></a>
+
 **Install it**
 
 ```text
 Install Everything Bleeds in this project. Clone https://github.com/Luke-McElroy/everything-bleeds, read its AGENTS.md and docs/install.md, install Blood if needed, add the skill with `npx skills add Luke-McElroy/everything-bleeds`, build the CLI (`blood build -o everything-bleeds .`), and verify it with `./everything-bleeds gate examples/hello`. Report what you installed and anything that blocked you.
 ```
+
+<a id="port-one-unit"></a>
 
 **Port one unit**
 
@@ -42,11 +57,15 @@ Install Everything Bleeds in this project. Clone https://github.com/Luke-McElroy
 Use Everything Bleeds to rewrite <file or function> in Blood. Record the original's behavior first (cases.jsonl), port it to .blood, and don't stop until `./everything-bleeds gate <unit-dir>` passes. Keep the original's error wording. Show me the plan before you port.
 ```
 
+<a id="port-a-whole-app"></a>
+
 **Port a whole app**
 
 ```text
 Use Everything Bleeds to rewrite <app> in Blood, one unit at a time. Read skills/everything-bleeds/whole-app.md first, keep the original runnable, and gate every unit before you start the next one. Ask me before you cut over.
 ```
+
+<a id="start-a-new-app"></a>
 
 **Start a new app in Blood**
 
@@ -54,14 +73,24 @@ Use Everything Bleeds to rewrite <app> in Blood, one unit at a time. Read skills
 Use Everything Bleeds to build <tool> as a new Blood CLI, spec first. Read skills/everything-bleeds/new-app.md, write the cases you will test against, and get my approval on them before you write code. Then gate it.
 ```
 
+<a id="is-it-worth-porting"></a>
+
 **Is it worth porting?**
 
 ```text
 Is <hot path> worth porting to Blood? Profile the original on a real workload first, tell me whether the time is in code a port could actually speed up, and only then port it and compare with blood bench. Report the numbers you measured.
 ```
 
-The skill folder works with any agent that reads one: Claude Code, Codex, Cursor, GitHub Copilot,
-Gemini CLI, OpenCode and others ([where each one looks](docs/install.md#connect-your-agent)).
+The skill folder works with any agent that reads one.
+
+| Agent | Where the skill goes in a project |
+| --- | --- |
+| Claude Code | `.claude/skills/` |
+| Codex | `.agents/skills/` |
+| OpenCode | `.opencode/skills/` |
+
+Cursor, Copilot, and Gemini CLI use the same skill folder — see
+[docs/install.md](docs/install.md#connect-your-agent).
 
 **You will know it worked when your agent:**
 
@@ -111,7 +140,7 @@ Blood's own commands.
 
 <a id="try-it"></a>
 
-Two recorded ports live in `examples/`, both runnable without an agent.
+A recorded port lives in `examples/`, runnable without an agent.
 
 [`examples/hello`](examples/hello) is the whole loop on a toy unit: a small Node function
 (`pageWindow`), a recording script, 12 recorded cases, and the Blood port with one test per case.
@@ -124,26 +153,26 @@ gate: pass
 Remove one clamp from the port and case 04 fails by name —
 [the walkthrough is in the docs](docs/how-it-works.md#working-example).
 
-[`examples/ccwc`](examples/ccwc) is the loop on a real program: a pinned `goccwc` (John Crickett's
-Coding Challenges Go clone of `wc`, MIT), its 188-line Go original rewritten in Blood, with 22
-recorded cases that keep the original's quirks — how it counts words after leading spaces, and the
-`total` line across multiple files. The original stays in the unit beside the port.
+This is a correctness proof, not a benchmark, and it says nothing about speed on real code. The rule
+here is narrow: no speedup without a command, a machine, a date, and the losses listed beside it.
 
-```text
-coverage: 22/22 cases
-gate: pass
+## Check this repo yourself
+
+```sh
+blood build -o everything-bleeds .
+./everything-bleeds gate --allow-no-cases .
+./everything-bleeds gate examples/hello
 ```
 
-Both are correctness proofs, not benchmarks. Neither says anything about speed on real code, and we
-will not quote a speedup until there is a run you can repeat, with the command, the machine and the
-date.
+A pass shows the port matches the recording on those cases. It does not show the recording covered
+every behavior, and it does not show the port is fast.
 
 ## Languages
 
 Porting notes for TypeScript/JavaScript, Python, Rust and Go live in
 [`skills/everything-bleeds/languages/`](skills/everything-bleeds/languages/). TypeScript/JavaScript
-and Go have worked examples here ([`examples/hello`](examples/hello) and
-[`examples/ccwc`](examples/ccwc)); Python and Rust have notes and no example yet.
+has a worked example here ([`examples/hello`](examples/hello)); Python, Rust and Go have notes and
+no example yet.
 
 ## Explore the repo
 
@@ -151,8 +180,14 @@ and Go have worked examples here ([`examples/hello`](examples/hello) and
 - [docs/install.md](docs/install.md) — install Blood, add the skill, build the CLI
 - [skills/everything-bleeds/SKILL.md](skills/everything-bleeds/SKILL.md) — the loop as a skill, with the conventions an agent follows
 - [examples/hello](examples/hello) — the worked port on a toy unit: original, recorder, cases, port, tests
-- [examples/ccwc](examples/ccwc) — the worked port on a real program: Go `wc` clone recorded into 22 cases and rewritten in Blood
 - [tools/sync](tools/sync) — the sync tool's own recording; this repository is checked by its own loop
+
+## Rules the loop keeps
+
+- **Nothing edits `cases.jsonl` by hand.** That file is the ground truth the gate compares against.
+- **Re-recorded twice, and the runs must agree.** `record` runs a unit's recorder twice and checks the two runs match.
+- **No speedup without a command, a machine, and a date — losses listed beside wins.** A number without them is not a result you can check.
+- **The original stays runnable beside the port.** It sits in the unit next to the Blood source, so any case can be re-recorded.
 
 ## Prior art
 

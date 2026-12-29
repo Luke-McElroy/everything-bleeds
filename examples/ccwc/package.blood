@@ -1,5 +1,0 @@
-Package {
-    name: "ccwc"
-    version: "0.1.0"
-    entry: "ccwc.main"
-}

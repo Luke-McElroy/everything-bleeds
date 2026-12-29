@@ -1,25 +1,28 @@
 namespace everything_bleeds.cases
 
-// Pure cases.jsonl logic: count recorded cases, read their ids, read the
-// case ids named by tests, report the cases a test suite does not cover, and
-// classify a re-recording as added, removed or changed lines. No filesystem
-// calls live here so every rule is testable without a host.
-
-/// Search `s` for `needle`, returning `.None` instead of failing `NotFound`.
-priv fn find_opt(s: str, needle: str) -> Option<u64> {
-    let found = try { .Some(s.find(needle)?) } catch { std.NotFound {} => .None }
-    found
-}
-
-/// Search `s` for `needle` from byte offset `from`, `.None` when absent.
-priv fn find_from_opt(s: str, needle: str, from: u64) -> Option<u64> {
-    let found = try { .Some(s.find_from(needle, from)?) } catch { std.NotFound {} => .None }
-    found
-}
+// Pure cases.jsonl logic: strictly parse recorded cases, read the case ids
+// named by real `test "..."` declarations, report the cases a test suite does
+// not cover, and classify a re-recording as added, removed or changed lines.
+// No filesystem calls live here so every rule is testable without a host.
 
 /// Whether a byte is an ASCII decimal digit.
 priv fn is_digit(b: u8) -> bool {
     b >= 48 && b <= 57
+}
+
+/// Whether a byte is an ASCII hex digit.
+priv fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// Whether a byte can start a Blood identifier.
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Whether a byte can continue a Blood identifier.
+priv fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || is_digit(b) || b >= 128
 }
 
 /// Whether `xs` contains `want`.
@@ -33,73 +36,540 @@ priv fn has(xs: [str], want: str) -> bool {
     found
 }
 
-/// Non-empty lines of `text` (lines that are empty or only whitespace are
-/// skipped).
-pub fn count(text: str) -> u64 {
-    let n: u64 = 0
-    for line in text.lines() {
-        if !line.trim().is_empty() {
-            n += 1
+/// An issue found while strictly parsing a cases file. `line` is 1-based and
+/// `0` only for the file-level `EmptyFile` issue.
+@derive(Copy, Eq, Show)
+pub enum CaseIssueKind {
+    MalformedLine
+    DuplicateId
+    EmptyFile
+}
+
+@derive(Eq, Show)
+pub struct CaseIssue {
+    pub line: u64
+    pub kind: CaseIssueKind
+    /// The duplicate case id for `DuplicateId`, otherwise `""`.
+    pub id: str
+}
+
+/// The result of parsing a cases file: its unique valid ids in file order and
+/// every problem found.
+@derive(Eq, Show)
+pub struct CaseScan {
+    pub ids: Vec<str>
+    pub issues: Vec<CaseIssue>
+}
+
+/// Whether a byte is JSON whitespace.
+priv fn is_json_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// Skip JSON whitespace from `pos`.
+priv fn skip_ws(s: str, pos: u64) -> u64 {
+    let i = pos
+    while i < s.len() && is_json_ws(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+/// End offset just past a JSON string starting at `pos` (which must be `"`),
+/// or `.None` when the string is unterminated or has an invalid escape.
+priv fn scan_string(s: str, pos: u64) -> Option<u64> {
+    let n = s.len()
+    if pos >= n || s.byte(pos) != 34 {
+        return .None
+    }
+    let i = pos + 1
+    while i < n {
+        let b = s.byte(i)
+        if b == 34 {
+            return .Some(i + 1)
         }
+        if b == 92 {
+            if i + 1 >= n {
+                return .None
+            }
+            let e = s.byte(i + 1)
+            if e == 117 {
+                if i + 5 >= n {
+                    return .None
+                }
+                let k: u64 = 0
+                while k < 4 {
+                    if !is_hex(s.byte(i + 2 + k)) {
+                        return .None
+                    }
+                    k += 1
+                }
+                i += 6
+            } else if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                i += 2
+            } else {
+                return .None
+            }
+        } else if b < 32 {
+            return .None
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// End offset just past a JSON number starting at `pos`.
+priv fn scan_number(s: str, pos: u64) -> Option<u64> {
+    let n = s.len()
+    let i = pos
+    if i < n && s.byte(i) == 45 {
+        i += 1
+    }
+    if i >= n {
+        return .None
+    }
+    if s.byte(i) == 48 {
+        i += 1
+    } else if is_digit(s.byte(i)) {
+        while i < n && is_digit(s.byte(i)) {
+            i += 1
+        }
+    } else {
+        return .None
+    }
+    if i < n && s.byte(i) == 46 {
+        i += 1
+        let start = i
+        while i < n && is_digit(s.byte(i)) {
+            i += 1
+        }
+        if i == start {
+            return .None
+        }
+    }
+    if i < n && (s.byte(i) == 101 || s.byte(i) == 69) {
+        i += 1
+        if i < n && (s.byte(i) == 43 || s.byte(i) == 45) {
+            i += 1
+        }
+        let start = i
+        while i < n && is_digit(s.byte(i)) {
+            i += 1
+        }
+        if i == start {
+            return .None
+        }
+    }
+    .Some(i)
+}
+
+/// End offset just past a JSON literal (`true`, `false` or `null`).
+priv fn scan_word(s: str, pos: u64, word: str) -> Option<u64> {
+    if pos + word.len() > s.len() {
+        return .None
+    }
+    if s[pos..pos + word.len()] == word {
+        return .Some(pos + word.len())
+    }
+    .None
+}
+
+/// End offset just past a JSON object starting at `pos` (`{`).
+priv fn scan_object(s: str, pos: u64) -> Option<u64> {
+    let n = s.len()
+    let i = skip_ws(s, pos + 1)
+    if i < n && s.byte(i) == 125 {
+        return .Some(i + 1)
+    }
+    let done: bool = false
+    while !done {
+        if i >= n || s.byte(i) != 34 {
+            return .None
+        }
+        let key_end = match scan_string(s, i) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        i = skip_ws(s, key_end)
+        if i >= n || s.byte(i) != 58 {
+            return .None
+        }
+        i = skip_ws(s, i + 1)
+        i = match scan_value(s, i) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        i = skip_ws(s, i)
+        if i >= n {
+            return .None
+        }
+        let b = s.byte(i)
+        if b == 44 {
+            i = skip_ws(s, i + 1)
+        } else if b == 125 {
+            return .Some(i + 1)
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+/// End offset just past a JSON array starting at `pos` (`[`).
+priv fn scan_array(s: str, pos: u64) -> Option<u64> {
+    let n = s.len()
+    let i = skip_ws(s, pos + 1)
+    if i < n && s.byte(i) == 93 {
+        return .Some(i + 1)
+    }
+    let done: bool = false
+    while !done {
+        i = match scan_value(s, i) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        i = skip_ws(s, i)
+        if i >= n {
+            return .None
+        }
+        let b = s.byte(i)
+        if b == 44 {
+            i = skip_ws(s, i + 1)
+        } else if b == 93 {
+            return .Some(i + 1)
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+/// End offset just past one JSON value starting at `pos` (after whitespace).
+priv fn scan_value(s: str, pos: u64) -> Option<u64> {
+    let i = skip_ws(s, pos)
+    let n = s.len()
+    if i >= n {
+        return .None
+    }
+    let b = s.byte(i)
+    if b == 34 {
+        return scan_string(s, i)
+    }
+    if b == 123 {
+        return scan_object(s, i)
+    }
+    if b == 91 {
+        return scan_array(s, i)
+    }
+    if b == 116 {
+        return scan_word(s, i, "true")
+    }
+    if b == 102 {
+        return scan_word(s, i, "false")
+    }
+    if b == 110 {
+        return scan_word(s, i, "null")
+    }
+    if b == 45 || is_digit(b) {
+        return scan_number(s, i)
+    }
+    .None
+}
+
+/// Strictly parse one cases.jsonl line: a JSON object with exactly one
+/// top-level `"id"` key whose value is a non-empty string. Returns that id,
+/// or `.None` for a malformed line (bad syntax, zero/multiple id keys,
+/// non-string or empty id, trailing text).
+pub fn id_of_line(line: str) -> Option<str> {
+    let n = line.len()
+    let i = skip_ws(line, 0)
+    if i >= n || line.byte(i) != 123 {
+        return .None
+    }
+    i = skip_ws(line, i + 1)
+    let count: u64 = 0
+    let id = ""
+    let closed: bool = false
+    if i < n && line.byte(i) == 125 {
+        closed = true
+        i += 1
+    } else {
+        let more: bool = true
+        while more {
+            if i >= n || line.byte(i) != 34 {
+                return .None
+            }
+            let key_end = match scan_string(line, i) {
+                .Some(e) => e,
+                .None => return .None,
+            }
+            let key = line[i + 1..key_end - 1].clone()
+            i = skip_ws(line, key_end)
+            if i >= n || line.byte(i) != 58 {
+                return .None
+            }
+            i = skip_ws(line, i + 1)
+            if key == "id" {
+                count += 1
+                if i >= n || line.byte(i) != 34 {
+                    return .None
+                }
+                let val_end = match scan_string(line, i) {
+                    .Some(e) => e,
+                    .None => return .None,
+                }
+                let value = line[i + 1..val_end - 1].clone()
+                if value.is_empty() {
+                    return .None
+                }
+                id = value
+                i = val_end
+            } else {
+                i = match scan_value(line, i) {
+                    .Some(e) => e,
+                    .None => return .None,
+                }
+            }
+            i = skip_ws(line, i)
+            if i >= n {
+                return .None
+            }
+            let b = line.byte(i)
+            if b == 44 {
+                i = skip_ws(line, i + 1)
+                if i >= n || line.byte(i) != 34 {
+                    return .None
+                }
+            } else if b == 125 {
+                i += 1
+                closed = true
+                more = false
+            } else {
+                return .None
+            }
+        }
+    }
+    if !closed {
+        return .None
+    }
+    i = skip_ws(line, i)
+    if i != n {
+        return .None
+    }
+    if count != 1 {
+        return .None
+    }
+    .Some(id)
+}
+
+/// Strictly parse cases.jsonl text: every line must be a JSON object with
+/// exactly one valid string `"id"`. Duplicate ids are issues, not extra ids.
+/// An empty or whitespace-only file is an `EmptyFile` issue.
+pub fn parse_cases(text: str) -> CaseScan {
+    let ids: Vec<str> = []
+    let issues: Vec<CaseIssue> = []
+    if text.trim().is_empty() {
+        issues.push(CaseIssue { line: 0, kind: .EmptyFile, id: "" })
+        return CaseScan { ids, issues }
+    }
+    let lineno: u64 = 0
+    for line in text.lines() {
+        lineno += 1
+        match id_of_line(line) {
+            .None => {
+                issues.push(CaseIssue { line: lineno, kind: .MalformedLine, id: "" })
+            },
+            .Some(id) => {
+                if has(ids, id) {
+                    issues.push(CaseIssue { line: lineno, kind: .DuplicateId, id: id.clone() })
+                } else {
+                    ids.push(id)
+                }
+            },
+        }
+    }
+    CaseScan { ids, issues }
+}
+
+/// The case id a test name starts with (`"case NN..."`), or `.None` when the
+/// name does not start with `case` + space + digits.
+priv fn case_id_from_name(name: str) -> Option<str> {
+    let prefix = "case "
+    if !name.starts_with(prefix) {
+        return .None
+    }
+    let start = prefix.len()
+    let end = start
+    while end < name.len() && is_digit(name.byte(end)) {
+        end += 1
+    }
+    if end == start {
+        return .None
+    }
+    .Some(name[start..end].clone())
+}
+
+/// A `test "..."` scan: the case ids it names (in order) and any id named by
+/// more than one test declaration.
+@derive(Eq, Show)
+pub struct TestScan {
+    pub ids: Vec<str>
+    pub duplicates: Vec<str>
+}
+
+/// Skip whitespace and `//` comments in Blood source from `pos`.
+priv fn skip_space_and_comments(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let i = pos
+    let done: bool = false
+    while !done && i < n {
+        let b = s.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+        } else if b == 47 && i + 1 < n && s.byte(i + 1) == 47 {
+            i += 2
+            while i < n && s.byte(i) != 10 {
+                i += 1
+            }
+        } else {
+            done = true
+        }
+    }
+    i
+}
+
+/// End offset just past a Blood triple-quoted string starting at `pos`.
+priv fn scan_triple_string(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let i = pos + 3
+    let done: bool = false
+    while !done && i < n {
+        if i + 2 < n && s.byte(i) == 34 && s.byte(i + 1) == 34 && s.byte(i + 2) == 34 {
+            return i + 3
+        }
+        i += 1
     }
     n
 }
 
-/// The value of `"id":"..."` on a JSONL line, or `.None` when the line has no
-/// id key or the value is unterminated.
-pub fn id_of_line(line: str) -> Option<str> {
-    let marker = r#""id":""#
-    let quote = "\""
-    match find_opt(line, marker) {
-        .None => .None
-        .Some(start) => {
-            let value_start = start + marker.len()
-            match find_from_opt(line, quote, value_start) {
-                .None => .None
-                .Some(end) => .Some(line[value_start..end].clone())
+/// End offset just past a Blood raw string `r"..."` or `r#"..."#` starting
+/// at `pos` (`r`), or `.None` when this is not a raw string.
+priv fn scan_raw_string(s: str, pos: u64) -> Option<u64> {
+    let n = s.len()
+    let i = pos + 1
+    let hashes: u64 = 0
+    while i < n && s.byte(i) == 35 {
+        hashes += 1
+        i += 1
+    }
+    if i >= n || s.byte(i) != 34 {
+        return .None
+    }
+    if i + 2 < n && s.byte(i + 1) == 34 && s.byte(i + 2) == 34 {
+        // r"""...""": scan to a closing triple quote plus hashes.
+        let j = i + 3
+        while j < n {
+            if j + 2 + hashes < n && s.byte(j) == 34 && s.byte(j + 1) == 34 && s.byte(j + 2) == 34 {
+                let k: u64 = 0
+                while k < hashes && s.byte(j + 3 + k) == 35 {
+                    k += 1
+                }
+                if k == hashes {
+                    return .Some(j + 3 + hashes)
+                }
+            }
+            j += 1
+        }
+        return .None
+    }
+    i += 1
+    while i < n {
+        if s.byte(i) == 34 {
+            let j = i + 1
+            let k: u64 = 0
+            while k < hashes && j + k < n && s.byte(j + k) == 35 {
+                k += 1
+            }
+            if k == hashes {
+                return .Some(j + hashes)
             }
         }
+        i += 1
     }
+    .None
 }
 
-/// The `"id":"NN"` values of every line that has one, in file order; lines
-/// without an id are skipped.
-pub fn ids(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for line in text.lines() {
-        if id_of_line(line) is .Some(id) {
-            out.push(id)
+/// Scan Blood test source for real `test "case NN..."` declarations. Comments,
+/// normal strings, triple-quoted strings and raw strings are skipped, so a
+/// `case NN` decoy inside any of them is not counted. A `test` keyword that is
+/// part of a longer identifier is not a declaration.
+pub fn scan_tests(text: str) -> TestScan {
+    let n = text.len()
+    let ids: Vec<str> = []
+    let duplicates: Vec<str> = []
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == 47 && i + 1 < n && text.byte(i + 1) == 47 {
+            i += 2
+            while i < n && text.byte(i) != 10 {
+                i += 1
+            }
+        } else if b == 34 {
+            if i + 2 < n && text.byte(i + 1) == 34 && text.byte(i + 2) == 34 {
+                i = scan_triple_string(text, i)
+            } else {
+                i = match scan_string(text, i) {
+                    .Some(e) => e,
+                    .None => n,
+                }
+            }
+        } else if b == 114 && i + 1 < n && (text.byte(i + 1) == 34 || text.byte(i + 1) == 35) {
+            match scan_raw_string(text, i) {
+                .Some(e) => {
+                    i = e
+                },
+                .None => {
+                    i += 1
+                },
+            }
+        } else if is_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && is_ident_continue(text.byte(i)) {
+                i += 1
+            }
+            let word = text[start..i].clone()
+            if word == "test" {
+                let j = skip_space_and_comments(text, i)
+                if j < n && text.byte(j) == 34 && !(j + 2 < n && text.byte(j + 1) == 34 && text.byte(j + 2) == 34) {
+                    let end = match scan_string(text, j) {
+                        .Some(e) => e,
+                        .None => n,
+                    }
+                    if end > j + 1 {
+                        let name = text[j + 1..end - 1].clone()
+                        match case_id_from_name(name) {
+                            .Some(id) => {
+                                if has(ids, id) {
+                                    if !has(duplicates, id) {
+                                        duplicates.push(id.clone())
+                                    }
+                                }
+                                ids.push(id)
+                            },
+                            .None => {},
+                        }
+                    }
+                    i = end
+                }
+            }
+        } else {
+            i += 1
         }
     }
-    out
-}
-
-/// The ids named by `test "case NN: ..."` test names, in order. Each
-/// occurrence of `case ` followed by one or more digits yields those digits;
-/// occurrences without a following digit are ignored.
-pub fn test_ids(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let needle = "case "
-    let from: u64 = 0
-    while from < text.len() {
-        match find_from_opt(text, needle, from) {
-            .None => {
-                from = text.len()
-            }
-            .Some(pos) => {
-                let start = pos + needle.len()
-                let end = start
-                while end < text.len() && is_digit(text.byte(end)) {
-                    end += 1
-                }
-                if end > start {
-                    out.push(text[start..end].clone())
-                }
-                from = end
-            }
-        }
-    }
-    out
+    TestScan { ids, duplicates }
 }
 
 /// The case ids `case_ids` that no test in `test_ids` names, in the order

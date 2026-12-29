@@ -1,13 +1,13 @@
 ---
 name: everything-bleeds
-description: Port or migrate TypeScript/JavaScript, Python, Rust or Go code to Blood, from one hot function up to a whole app rewritten as a pure Blood app - profile, plan, record the original's behavior, port one unit at a time, test against the recorded cases, bench if the unit is hot and gate on blood check, lint and test. Also writes a new CLI app in Blood spec first, checked against cases the user approved. Use when asked to rewrite, port or migrate code or an app to Blood, to plan such a migration, to make slow code faster with Blood, or to build a new command-line tool in Blood.
+description: Port or migrate TypeScript/JavaScript, Python, Rust or Go code to Blood, from one hot function up to a whole app rewritten as a pure Blood app - profile, plan, record the original's behavior, port one unit at a time, test against the recorded cases, bench if the unit is hot and gate on blood test, check and lint. Also writes a new CLI app in Blood spec first, checked against cases the user approved. Use when asked to rewrite, port or migrate code or an app to Blood, to plan such a migration, to make slow code faster with Blood, or to build a new command-line tool in Blood.
 ---
 
 # Everything bleeds into Blood
 
 Port one unit at a time, even when the goal is the whole app. Record what the original does **before**
 writing Blood, treat the recorded cases as the ground truth, and call a unit done only when its gate
-passes: `blood check`, `blood lint` and `blood test` (or `everything-bleeds gate <unit-dir>`, which
+passes: `blood test`, `blood check` and `blood lint` (or `everything-bleeds gate <unit-dir>`, which
 runs those plus a one-test-per-case coverage check), with one passing test per recorded case.
 
 **Honest scope of v1.** This skill is instructions and file conventions, plus one small checker
@@ -48,14 +48,14 @@ v1: use the general loop and say the trap coverage is thin.
 2. record, then port           original/record.<ext> -> cases.jsonl + TASK.md; port src/<unit>.blood
                                (everything-bleeds record <unit> runs the recorder)
 3. check                       blood test (one test per case id); bench if hot; gate =
-                               blood check + blood lint + blood test (+ blood build)
+                               blood test + blood check + blood lint (+ blood build)
                                (everything-bleeds gate <unit> runs coverage + the three verbs)
 4. cut over                    the user's call; the original stays as reference until they say so
 ```
 
 A **unit is done** when its gate passes, every line of `cases.jsonl` has a passing test named after
 its case `id`, and the port computes every answer instead of replaying recorded ones. A **whole app
-is done** when every unit is in Blood, `blood check`/`lint`/`test` pass for the app and every unit,
+is done** when every unit is in Blood, `blood test`/`check`/`lint` pass for the app and every unit,
 and the app runs with no fallback to the original (whole-app.md step 6).
 
 ## 0. Profile: find what is worth moving (speed goal only)
@@ -99,7 +99,7 @@ checker when the tool built from this repository is on `PATH`: `everything-bleed
 runs `original/record.<ext>` twice, prints the case count and whether both runs matched, and
 exits 1 if the recorder fails or the two runs differ. Without the tool, run the recorder with the
 source language's runtime yourself (below). A unit directory mirrors
-[examples/hello/](../../examples/hello/):
+[examples/hello/](https://github.com/Luke-McElroy/everything-bleeds/tree/main/examples/hello):
 
 ```text
 <unit-dir>/
@@ -138,7 +138,7 @@ What to record:
   characterization suite. Commit the recorder and `cases.jsonl`.
 
 Write `TASK.md` beside them: unit and source file, end state, the recorded cases and the recorder
-that writes them, the port paths, and **Done when**: `blood check`, `blood lint` and `blood test`
+that writes them, the port paths, and **Done when**: `blood test`, `blood check` and `blood lint`
 pass, and every line of `cases.jsonl` has a passing test named after its `id`. Under `## Notes`,
 record what the recording revealed (order of checks, clamping, exact error text) and the open gaps:
 inputs the port cannot represent, behavior no case reaches. TASK.md points at files; it does not
@@ -237,7 +237,7 @@ prints the missing ids and `coverage: X/Y cases`, exiting 1 if any recorded id h
   speedup you did not measure, and do not ship a port that makes callers slower without saying so.
 - **Gate** (once the inner loop is green): `everything-bleeds gate <unit-dir>` (coverage +
   `blood test` + `blood check` + `blood lint`), plus `blood build` for a `cli` end state; without
-  the checker tool, run `blood check` + `blood lint` + `blood test` and check coverage yourself
+  the checker tool, run `blood test` + `blood check` + `blood lint` and check coverage yourself
   (every `cases.jsonl` id has a `case NN` test) so the verdict is the same. `check` must pass with
   no errors; `lint` with no warnings (`blood lint --fix` is fine for style, never to change
   behavior); every recorded case passes; every export is `pub` and named for the caller; no
@@ -287,7 +287,7 @@ such as integers beyond `u64`). Report gaps, not a way around them.
 Then report to the user, and **wait for their go-ahead before the next unit**:
 
 - what changed (files, functions, recorded case count),
-- gate results (`everything-bleeds gate <unit-dir>`, or `blood check`, `blood lint`, `blood test`
+- gate results (`everything-bleeds gate <unit-dir>`, or `blood test`, `blood check`, `blood lint`
   run directly) and any `bench` numbers,
 - behavior differences, gaps and risks left,
 - what is left in the plan.

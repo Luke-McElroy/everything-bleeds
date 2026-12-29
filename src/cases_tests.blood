@@ -3,58 +3,95 @@ namespace everything_bleeds.cases
 // Pure-logic tests for the cases.jsonl helpers, on synthetic strings shaped
 // like examples/hello/cases.jsonl and src/pages_tests.blood.
 
-test "count counts non-empty lines and skips blank ones" {
-    let text = "a\n\nb\n   \nc\n\n"
-    assert count(text) == 3
+priv fn ids_of(text: str) -> Vec<str> {
+    parse_cases(text).ids
 }
 
-test "count of empty or blank-only text is zero" {
-    assert count("") == 0
-    assert count("\n\n") == 0
-    assert count("   \n\t\n") == 0
+priv fn test_ids_of(text: str) -> Vec<str> {
+    scan_tests(text).ids
 }
 
 test "ids reads real-shaped JSONL lines in file order" {
     let text = r#"{"id":"01","fn":"page_window","args":[10,1,3],"ok":{"start":0,"end":3,"pages":4},"note":"first page"}
 {"id":"02","fn":"page_window","args":[10,2,3],"ok":{"start":3,"end":6,"pages":4},"note":"middle page"}
 "#
-    let got = ids(text)
+    let got = ids_of(text)
     assert got.len() == 2
     assert got.get(0)? == "01"
     assert got.get(1)? == "02"
 }
 
-test "ids keeps ids of error cases and skips lines without an id" {
+test "ids accepts normal JSON whitespace around the id" {
+    let text = r#"{ "id" : "01" , "fn" : "page_window" }
+{ "ok": true, "id": "02" }
+"#
+    let got = ids_of(text)
+    assert got.len() == 2
+    assert got.get(0)? == "01"
+    assert got.get(1)? == "02"
+}
+
+test "parse_cases accepts error cases and reports a line without an id" {
     let text = r#"{"id":"05","fn":"page_window","args":[10,0,3],"error":"RangeError: page must be >= 1","note":"page below one throws"}
 {"fn":"page_window","ok":true}
 {"id":"09","fn":"page_window","args":[10,1,0],"error":"RangeError: perPage must be positive","note":"perPage zero throws"}
 "#
-    let got = ids(text)
-    assert got.len() == 2
-    assert got.get(0)? == "05"
-    assert got.get(1)? == "09"
+    let got = parse_cases(text)
+    assert got.ids == ["05", "09"]
+    assert got.issues == [CaseIssue { line: 2, kind: .MalformedLine, id: "" }]
 }
 
-test "ids of empty text is empty" {
-    assert ids("").len() == 0
-    assert ids("{\"fn\":\"x\"}\n").len() == 0
+test "parse_cases rejects an empty cases file" {
+    let got = parse_cases("")
+    assert got.ids.len() == 0
+    assert got.issues == [CaseIssue { line: 0, kind: .EmptyFile, id: "" }]
+    assert parse_cases("   \n\n\t\n").issues == [CaseIssue { line: 0, kind: .EmptyFile, id: "" }]
 }
 
-test "id_of_line returns the id value" {
-    let got = id_of_line(r#"{"id":"07","fn":"page_window","ok":true}"#)
-    assert got.is_some()
-    assert (got ?? "") == "07"
+test "parse_cases rejects a blank line between cases" {
+    let got = parse_cases("{\"id\":\"01\"}\n\n{\"id\":\"02\"}\n")
+    assert got.ids == ["01", "02"]
+    assert got.issues == [CaseIssue { line: 2, kind: .MalformedLine, id: "" }]
 }
 
-test "id_of_line finds an id that is the only field" {
-    let got = id_of_line(r#"{"id":"12"}"#)
-    assert (got ?? "") == "12"
+test "parse_cases treats duplicate ids as an error, not extra cases" {
+    let got = parse_cases("{\"id\":\"01\",\"v\":1}\n{\"id\":\"02\",\"v\":2}\n{\"id\":\"01\",\"v\":3}\n{\"id\":\"01\",\"v\":4}\n")
+    assert got.ids == ["01", "02"]
+    assert got.issues == [
+        CaseIssue { line: 3, kind: .DuplicateId, id: "01" },
+        CaseIssue { line: 4, kind: .DuplicateId, id: "01" },
+    ]
 }
 
-test "id_of_line is none without an id key" {
+test "id_of_line accepts spaced JSON and rejects malformed lines" {
+    assert (id_of_line(r#"{ "id" : "07", "fn" : "page_window" }"#) ?? "") == "07"
+    assert (id_of_line(r#"{ "id" : "12" }"#) ?? "") == "12"
     assert id_of_line("").is_none()
     assert id_of_line(r#"{"fn":"page_window","ok":true}"#).is_none()
     assert id_of_line("no id here").is_none()
+    assert id_of_line(r#"{"id":"07"#).is_none()
+    assert id_of_line(r#"{"id":"07"} trailing"#).is_none()
+    assert id_of_line(r#"{"id":"07",}"#).is_none()
+    assert id_of_line(r#"{"id":"07" "fn":"x"}"#).is_none()
+    assert id_of_line(r#"{"id":"07","id":"08"}"#).is_none()
+    assert id_of_line(r#"{"id":7}"#).is_none()
+    assert id_of_line(r#"{"id":null}"#).is_none()
+    assert id_of_line(r#"{"id":""}"#).is_none()
+    assert id_of_line(r#"{"id":["07"]}"#).is_none()
+    assert id_of_line(r#"{}"#).is_none()
+    assert id_of_line(r#"{"fn":"x"}"#).is_none()
+    assert id_of_line(r#"{"id":"07","x":tru}"#).is_none()
+    assert id_of_line(r#"{"id":"07","x":"unterminated}"#).is_none()
+}
+
+test "id_of_line ignores id keys nested inside values and escaped strings" {
+    assert (id_of_line(r#"{"id":"01","nested":{"id":"99"}}"#) ?? "") == "01"
+    assert (id_of_line(r#"{"id":"01","note":"\"id\":\"99\""}"#) ?? "") == "01"
+    assert (id_of_line(r#"{"id":"01","x":[{"id":"98"},{"id":"97"}]}"#) ?? "") == "01"
+}
+
+test "id_of_line is none without an id key" {
+    assert id_of_line(r#"{"fn":"page_window","ok":true}"#).is_none()
 }
 
 test "id_of_line is none when the value is unterminated" {
@@ -74,7 +111,7 @@ test "case 12: page two of a full first page" {
     assert page_window(100, 2, 100)? == PageWindow { start: 100, end: 100, pages: 1 }
 }
 "#
-    let got = test_ids(src)
+    let got = test_ids_of(src)
     assert got.len() == 3
     assert got.get(0)? == "01"
     assert got.get(1)? == "02"
@@ -82,14 +119,64 @@ test "case 12: page two of a full first page" {
 }
 
 test "test_ids ignores case without digits and text without a marker" {
-    assert test_ids("test \"case study\" {}").len() == 0
-    assert test_ids("test \"case \" {}").len() == 0
-    assert test_ids("test \"case\"").len() == 0
-    assert test_ids("test \"first page\"").len() == 0
+    assert test_ids_of("test \"case study\" {}").len() == 0
+    assert test_ids_of("test \"case \" {}").len() == 0
+    assert test_ids_of("test \"case\"").len() == 0
+    assert test_ids_of("test \"first page\"").len() == 0
 }
 
 test "test_ids of empty text is empty" {
-    assert test_ids("").len() == 0
+    assert test_ids_of("").len() == 0
+}
+
+test "test_ids ignores comments and decoys in strings and raw strings" {
+    let comment_decoy = "// test \"case 01: decoy\" {}\ntest \"case 02: real\" {}\n"
+    assert test_ids_of(comment_decoy) == ["02"]
+    let normal_string_decoy = r#"let s = "test \"case 01: decoy\" {}"
+test "case 02: real" {}
+"#
+    assert test_ids_of(normal_string_decoy) == ["02"]
+    let raw_string_decoy = r##"let s = r#"test "case 01: decoy" {}"#
+let t = r"test \"case 03: decoy\" {}"
+test "case 02: real" {}
+"##
+    assert test_ids_of(raw_string_decoy) == ["02"]
+    let triple_string_decoy = r###"let s = """
+test "case 01: decoy" {}
+"""
+test "case 02: real" {}
+"###
+    assert test_ids_of(triple_string_decoy) == ["02"]
+}
+
+test "test_ids requires a real test declaration name, not a case mention" {
+    let src = r#"// a test named case 01 in a comment is not a declaration
+let note = "case 01 is described here"
+let latest = 1
+test "case 02: real" {
+    let s = "case 03: a string inside a test body"
+}
+"#
+    assert test_ids_of(src) == ["02"]
+}
+
+test "scan_tests reports duplicate test ids" {
+    let src = r#"test "case 01: first" {}
+test "case 02: second" {}
+test "case 01: duplicate" {}
+"#
+    let got = scan_tests(src)
+    assert got.ids == ["01", "02", "01"]
+    assert got.duplicates == ["01"]
+}
+
+test "scan_tests reports each duplicate test id once" {
+    let src = r#"test "case 01: first" {}
+test "case 01: second" {}
+test "case 01: third" {}
+"#
+    let got = scan_tests(src)
+    assert got.duplicates == ["01"]
 }
 
 test "missing lists only the case ids no test names, in order" {
