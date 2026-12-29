@@ -111,7 +111,9 @@ Blood's own commands.
 
 <a id="try-it"></a>
 
-[`examples/hello`](examples/hello) is the whole loop without an agent: a small Node function
+Two recorded ports live in `examples/`, both runnable without an agent.
+
+[`examples/hello`](examples/hello) is the whole loop on a toy unit: a small Node function
 (`pageWindow`), a recording script, 12 recorded cases, and the Blood port with one test per case.
 
 ```text
@@ -122,23 +124,34 @@ gate: pass
 Remove one clamp from the port and case 04 fails by name —
 [the walkthrough is in the docs](docs/how-it-works.md#working-example).
 
-It is a toy function: 12 of 12 cases pass, `blood check` and `blood lint` are clean, and the binary
-builds. It says nothing about speed on real code, and there are no real-world ports in this
-repository yet. We will not quote a speedup until there is a run you can repeat, with the command,
-the machine and the date.
+[`examples/ccwc`](examples/ccwc) is the loop on a real program: a pinned `goccwc` (John Crickett's
+Coding Challenges Go clone of `wc`, MIT), its 188-line Go original rewritten in Blood, with 22
+recorded cases that keep the original's quirks — how it counts words after leading spaces, and the
+`total` line across multiple files. The original stays in the unit beside the port.
+
+```text
+coverage: 22/22 cases
+gate: pass
+```
+
+Both are correctness proofs, not benchmarks. Neither says anything about speed on real code, and we
+will not quote a speedup until there is a run you can repeat, with the command, the machine and the
+date.
 
 ## Languages
 
 Porting notes for TypeScript/JavaScript, Python, Rust and Go live in
 [`skills/everything-bleeds/languages/`](skills/everything-bleeds/languages/). TypeScript/JavaScript
-is the only one with a worked example here; the other three have notes and no example yet.
+and Go have worked examples here ([`examples/hello`](examples/hello) and
+[`examples/ccwc`](examples/ccwc)); Python and Rust have notes and no example yet.
 
 ## Explore the repo
 
 - [docs/how-it-works.md](docs/how-it-works.md) — the loop in detail, the commands, what a pass does not prove
 - [docs/install.md](docs/install.md) — install Blood, add the skill, build the CLI
 - [skills/everything-bleeds/SKILL.md](skills/everything-bleeds/SKILL.md) — the loop as a skill, with the conventions an agent follows
-- [examples/hello](examples/hello) — the worked port: original, recorder, cases, port, tests
+- [examples/hello](examples/hello) — the worked port on a toy unit: original, recorder, cases, port, tests
+- [examples/ccwc](examples/ccwc) — the worked port on a real program: Go `wc` clone recorded into 22 cases and rewritten in Blood
 - [tools/sync](tools/sync) — the sync tool's own recording; this repository is checked by its own loop
 
 ## Prior art

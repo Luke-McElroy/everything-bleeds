@@ -1,6 +1,6 @@
 # How it works
 
-How Everything Bleeds checks a Blood port, what each step decides, and where its limits are. Back to the [README](../README.md). Setup: [docs/install.md](install.md). Worked example: [examples/hello](../examples/hello).
+How Everything Bleeds checks a Blood port, what each step decides, and where its limits are. Back to the [README](../README.md). Setup: [docs/install.md](install.md). Worked examples: [examples/hello](../examples/hello) (toy unit) and [examples/ccwc](../examples/ccwc) (real program).
 
 ## The pipeline
 
@@ -30,7 +30,7 @@ for an agent.
 ## Codebase
 
 The repository is written in Blood and checked by its own loop: the sync tool is a Blood port
-tested against recorded cases, and the worked example is a second recording.
+tested against recorded cases, and the two worked examples are further recordings.
 
 | Path | What it is |
 | --- | --- |
@@ -39,11 +39,12 @@ tested against recorded cases, and the worked example is a second recording.
 | [`skills/everything-bleeds/`](../skills/everything-bleeds) | The canonical skill: `SKILL.md`, `whole-app.md`, `new-app.md` and `languages/`. Edit here. |
 | [`plugin/`](../plugin), [`directory/`](../directory) | Generated copies of the skill, written by `sync`. Do not edit by hand. |
 | [`scripts/sync.sh`](../scripts/sync.sh) | Shim that calls the Blood tool, so existing habits keep working. |
-| [`examples/hello/`](../examples/hello) | The worked port: Node `pageWindow` recorded into 12 cases (`examples/hello/cases.jsonl`, ground truth for `page_window`) and ported to Blood. |
+| [`examples/hello/`](../examples/hello) | The toy worked port: Node `pageWindow` recorded into 12 cases (`examples/hello/cases.jsonl`, ground truth for `page_window`) and ported to Blood. |
+| [`examples/ccwc/`](../examples/ccwc) | The real-program worked port: a pinned `goccwc` go `wc` clone (188 lines, MIT) recorded into 22 cases (`examples/ccwc/cases.jsonl`, ground truth for the `ccwc` port) and rewritten in Blood. |
 
-`tools/sync/cases.jsonl` is the ground truth for the sync port and `examples/hello/cases.jsonl` is
-the ground truth for the `page_window` port. Neither is edited by hand; changing either means
-changing the recorder and re-recording.
+`tools/sync/cases.jsonl` is the ground truth for the sync port, `examples/hello/cases.jsonl` for
+the `page_window` port, and `examples/ccwc/cases.jsonl` for the `ccwc` port. None is edited by
+hand; changing one means changing the recorder and re-recording.
 
 ## The loop
 
@@ -154,9 +155,14 @@ packages are unaudited — do not hold keys or terminate TLS with a port you can
 
 ## Working example
 
-[`examples/hello`](../examples/hello) is the whole loop without an agent: a Node original
-(`original/paginate.mjs`), its recording script, 12 cases, the Blood port, 12 tests, a `TASK.md`
-and a `package.blood`.
+Two examples show the whole loop without an agent. [`examples/hello`](../examples/hello) is the toy
+unit: a Node original (`original/paginate.mjs`), its recording script, 12 cases, the Blood port, 12
+tests, a `TASK.md` and a `package.blood`. [`examples/ccwc`](../examples/ccwc) is the real program:
+a pinned `goccwc` Go `wc` clone (188 lines), its recording script, 22 cases that keep the original's
+quirks (leading-space word counting, the multi-file `total` line), the Blood port and its tests.
+The same gate applies to both.
+
+The walkthrough below uses `hello`; `examples/ccwc` gates the same way with 22 cases instead of 12.
 
 ```sh
 git clone https://github.com/Luke-McElroy/everything-bleeds

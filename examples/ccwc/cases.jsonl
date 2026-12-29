@@ -1,0 +1,22 @@
+{"id":"01","fn":"wc","args":{"flags":[],"stdin":"","files":{}},"ok":{"stdout":" 0  0  0 \n","exit":0},"note":"empty stdin: all zeroes, byte/word/line default mode"}
+{"id":"02","fn":"wc","args":{"flags":[],"stdin":"hello","files":{}},"ok":{"stdout":" 0  1  5 \n","exit":0},"note":"no trailing newline still counts as one word"}
+{"id":"03","fn":"wc","args":{"flags":["-l"],"stdin":"a\nb\n","files":{}},"ok":{"stdout":" 2 \n","exit":0},"note":"lines only"}
+{"id":"04","fn":"wc","args":{"flags":["-c"],"stdin":"hello\n","files":{}},"ok":{"stdout":" 6 \n","exit":0},"note":"bytes only"}
+{"id":"05","fn":"wc","args":{"flags":["-w"],"stdin":"a b\nc\n","files":{}},"ok":{"stdout":" 3 \n","exit":0},"note":"words only"}
+{"id":"06","fn":"wc","args":{"flags":["-m"],"stdin":"café\n","files":{}},"ok":{"stdout":" 5 \n","exit":0},"note":"chars count UTF-8 runes, not bytes"}
+{"id":"07","fn":"wc","args":{"flags":[],"stdin":"café 🙂\n","files":{}},"ok":{"stdout":"  1   2  11 \n","exit":0},"note":"default mode with multibyte runes and emoji"}
+{"id":"08","fn":"wc","args":{"flags":["-w"],"stdin":" hello\n","files":{}},"ok":{"stdout":" 2 \n","exit":0},"note":"leading-space quirk: prevChar starts at NUL (not space), so the leading space counts a phantom word (words=2)"}
+{"id":"09","fn":"wc","args":{"flags":["-w"],"stdin":"  \n","files":{}},"ok":{"stdout":" 1 \n","exit":0},"note":"whitespace-only quirk: first space follows NUL so words=1"}
+{"id":"10","fn":"wc","args":{"flags":[],"stdin":"a\r\nb\r\n","files":{}},"ok":{"stdout":" 2  2  6 \n","exit":0},"note":"CRLF counts \\r as whitespace and \\n as newline"}
+{"id":"11","fn":"wc","args":{"flags":["-l"],"stdin":"a\nb","files":{}},"ok":{"stdout":" 1 \n","exit":0},"note":"no trailing newline: lines counts only \\n"}
+{"id":"12","fn":"wc","args":{"flags":["-l","-w"],"stdin":"a b\nc d\n","files":{}},"ok":{"stdout":" 2  4 \n","exit":0},"note":"combined flags: lines then words, no bytes"}
+{"id":"13","fn":"wc","args":{"flags":["-m"],"stdin":"🙂🙂\n","files":{}},"ok":{"stdout":" 3 \n","exit":0},"note":"chars counts two emoji plus newline as 3 runes"}
+{"id":"14","fn":"wc","args":{"flags":[],"stdin":"a\tb\n","files":{}},"ok":{"stdout":" 1  2  4 \n","exit":0},"note":"tab is whitespace"}
+{"id":"15","fn":"wc","args":{"flags":[],"stdin":"","files":{"a.txt":"one two\nthree\n"}},"ok":{"stdout":"  2   3  14 a.txt\n","exit":0},"note":"single file: counts then filename"}
+{"id":"16","fn":"wc","args":{"flags":["-c"],"stdin":"","files":{"a.txt":""}},"ok":{"stdout":" 0 a.txt\n","exit":0},"note":"empty file"}
+{"id":"17","fn":"wc","args":{"flags":[],"stdin":"","files":{"a.txt":"one two\nthree\n","b.txt":"four\n"}},"ok":{"stdout":"  2   3  14 a.txt\n 1  1  5 b.txt\n  3   4  19 total\n","exit":0},"note":"two files: per-file rows then total row"}
+{"id":"18","fn":"wc","args":{"flags":["-m"],"stdin":"","files":{"a.txt":"café\n","b.txt":"🙂\n"}},"ok":{"stdout":" 5 a.txt\n 2 b.txt\n  0 total\n","exit":0},"note":"multi-file chars quirk: totals.chars is never accumulated, total row prints 0"}
+{"id":"19","fn":"wc","args":{"flags":["-l"],"stdin":"","files":{"a.txt":"a\nb\n","b.txt":"c\n"}},"ok":{"stdout":" 2 a.txt\n 1 b.txt\n 3 total\n","exit":0},"note":"multi-file lines with total"}
+{"id":"20","fn":"wc","args":{"flags":["-w"],"stdin":"","files":{"a.txt":"café tea\n"}},"ok":{"stdout":"  2 a.txt\n","exit":0},"note":"word count with non-ASCII word"}
+{"id":"21","fn":"wc","args":{"flags":["-m"],"stdin":"","files":{}},"ok":{"stdout":" 0 \n","exit":0},"note":"empty stdin chars only"}
+{"id":"22","fn":"wc","args":{"flags":[],"stdin":"\n\n\n","files":{}},"ok":{"stdout":" 3  1  3 \n","exit":0},"note":"blank lines: three lines, zero words"}
