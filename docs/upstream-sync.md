@@ -164,14 +164,18 @@ gh label create upstream-sync --repo OWNER/REPO --force --color 0e8a16 \
 
 ### 4. Protect `main` and require the CI checks
 
-Run this once (replace `OWNER/REPO`). It requires a pull request, one approval, and the five CI
+Run this once (replace `OWNER/REPO`). It requires a pull request, one approval, and the four CI
 jobs from `.github/workflows/ci.yml` as required status checks:
 
 - `policy-diff`
 - `gate (ubuntu-24.04)`
-- `gate (macos-15)`
 - `sync-cases`
 - `mutation-selftest`
+
+There is no hosted macOS job: GitHub's macOS arm64 pool repeatedly failed to acquire runners
+(zero steps executed) and the `macos-14` label is unsupported, so the macOS gate is run locally
+on an arm64 Mac. Treat a passing local macOS gate as the macOS evidence; do not add a hosted
+macOS check to the ruleset until a runner label demonstrably acquires.
 
 ```sh
 gh api repos/OWNER/REPO/rulesets --method POST --input - <<'JSON'
@@ -202,7 +206,6 @@ gh api repos/OWNER/REPO/rulesets --method POST --input - <<'JSON'
         "required_status_checks": [
           { "context": "policy-diff" },
           { "context": "gate (ubuntu-24.04)" },
-          { "context": "gate (macos-15)" },
           { "context": "sync-cases" },
           { "context": "mutation-selftest" }
         ]
