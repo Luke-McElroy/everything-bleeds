@@ -169,7 +169,7 @@ jobs from `.github/workflows/ci.yml` as required status checks:
 
 - `policy-diff`
 - `gate (ubuntu-24.04)`
-- `gate (macos-15)`
+- `gate (macos-14)`
 - `sync-cases`
 - `mutation-selftest`
 
@@ -202,7 +202,7 @@ gh api repos/OWNER/REPO/rulesets --method POST --input - <<'JSON'
         "required_status_checks": [
           { "context": "policy-diff" },
           { "context": "gate (ubuntu-24.04)" },
-          { "context": "gate (macos-15)" },
+          { "context": "gate (macos-14)" },
           { "context": "sync-cases" },
           { "context": "mutation-selftest" }
         ]
