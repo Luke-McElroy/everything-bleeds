@@ -1,9 +1,12 @@
 # Upstream sync (optional scheduled agent)
 
 `everything-bleeds` can watch [erkamyaman/rust-anything](https://github.com/erkamyaman/rust-anything)
-weekly, triage new commits, port Blood-relevant behavior behind the repository's own policy and
-gates, and open **one pull request for human review**. The agent never pushes to `main` and never
-merges; a person reads the triage and merges (or closes) the PR.
+weekly, triage the next **chunk** of new commits (at most 40 non-merge commits per run), port
+Blood-relevant behavior behind the repository's own policy and gates, and open **one pull request
+with auto-merge enabled**: the PR merges (squash) once the required CI checks pass. The agent never
+pushes to `main` and never merges directly, and the policy job refuses auto-merge whenever the
+triage asks for a human decision; a person can still read the triage and intervene before the
+checks finish.
 
 - Workflow: `.github/workflows/upstream-sync.yml`
 - Prompt: `.github/upstream-prompt.md`
@@ -25,6 +28,8 @@ schedule (Mon 06:23 UTC) or workflow_dispatch
 | read .github/upstream-state.json reviewed_through                           |
 | read upstream main sha (gh api repos/erkamyaman/rust-anything/commits/main) |
 | equal ? -> notice, stop success                                             |
+| fetch upstream main read-only; chunk_end = 40th non-merge commit after      |
+|   reviewed_through, or upstream main when fewer remain (logs chunk size)    |
 | missing vars/secrets ? scheduled: warning + stop success                    |
 |                        workflow_dispatch: fail naming what is missing       |
 +-----------------------------------------------------------------------------+
@@ -33,12 +38,14 @@ schedule (Mon 06:23 UTC) or workflow_dispatch
 +---------------- agent (contents: read, 45m timeout) ------------------------+
 | checkout fetch-depth 0, persist-credentials: false                          |
 | git fetch upstream main -> refs/remotes/upstream/main (read-only, never     |
-|   merged); list commits reviewed_through..upstream/main                     |
+|   merged); assert fetched == guard upstream sha and recompute chunk_end;    |
+|   list commits reviewed_through..chunk_end                                  |
 | install Blood 0.0.26 (SHA-256 pinned)                                       |
 | setup-node + npm install -g @opencode/cli@2.7.0                             |
 | opencode run --standalone --auto --archived --format json                   |
 |   --model "$OPENCODE_MODEL" "$PROMPT"                                       |
-|   PROMPT read from .github/upstream-prompt.md, placeholders substituted     |
+|   PROMPT from .github/upstream-prompt.md; {{FROM_SHA}}=reviewed_through,    |
+|   {{UPSTREAM_SHA}}=chunk_end (so the agent only triages the chunk)          |
 | collect patch (git add -A; git diff --cached --binary, triage excluded),    |
 |   upstream-triage.md, opencode-agent.jsonl, upstream-commits.txt            |
 | upload artifact: upstream-sync                                              |
@@ -47,15 +54,21 @@ schedule (Mon 06:23 UTC) or workflow_dispatch
         v
 +---------------- policy (contents: read) ------------------------------------+
 | clean checkout of default branch (full history)                             |
-| apply agent patch + bump state file to upstream sha on a candidate commit   |
+| fail if upstream-triage.md asks for a human decision (line matching         |
+|   /human decision/i other than "No human decision needed.")                 |
+| apply agent patch + bump state file reviewed_through to chunk_end on a      |
+|   candidate commit                                                          |
 | bash scripts/check-pr-policy.sh origin/main                                 |
 | install Blood; blood build -o everything-bleeds .                           |
 | ./everything-bleeds verify                                                  |
 | ./everything-bleeds gate --allow-no-cases .                                 |
 | ./everything-bleeds gate examples/hello                                     |
+| blood build in examples/hello                                               |
 | python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl |
+| mutation selftest (unclamped page_window in a scratch copy must fail gate   |
+|   on case 04; same checks as ci.yml mutation-selftest)                      |
 | upload artifact: upstream-policy-evidence (policy.txt, gates.txt,           |
-|   gate-summary.md, agent patch/triage/log/commits)                           |
+|   mutation-selftest.txt, gate-summary.md, agent patch/triage/log/commits)   |
 +-----------------------------------------------------------------------------+
         | policy success
         v
@@ -63,27 +76,48 @@ schedule (Mon 06:23 UTC) or workflow_dispatch
 | clean checkout of default branch, persist-credentials: false                |
 | mint GitHub App token: contents write + pull-requests write (no workflows)  |
 | apply agent patch, remove upstream-triage.md, bump reviewed_through to      |
-|   upstream sha, commit on upstream-sync/<yyyy-mm-dd>-<shortsha>             |
+|   chunk_end, commit on upstream-sync/<yyyy-mm-dd>-<chunk_end shortsha>      |
 | push branch with the App token                                              |
 | gh label create upstream-sync --force                                       |
-| gh pr create --base main --title "upstream-sync: <from>..<to>"              |
-|   body = review warning + triage + gate summary, label upstream-sync        |
+| gh pr create --base main --title "upstream-sync: <from>..<chunk_end>"       |
+|   body = auto-merge note + triage + gate summary, label upstream-sync       |
+| gh pr merge <pr_url> --auto --squash (App token; never self-approves)       |
 +-----------------------------------------------------------------------------+
 ```
 
 If the agent makes no code changes, the patch is empty and the PR is state-only (it advances
-`reviewed_through`). If `main` moved during the run so the state file no longer matches the
-guard's watermark, policy/publish fail instead of overwriting.
+`reviewed_through` to the chunk end). If `main` moved during the run so the state file no longer
+matches the guard's watermark, policy/publish fail instead of overwriting. The watermark advances
+only to the chunk end and only when the PR merges: commits after the chunk stay untriaged until
+the next run picks them up.
+
+**Backlog at introduction.** At the time this chunked loop was added, upstream was 542 commits
+ahead of `c4ad38a` (337 non-merge); only 3 were portable into the skill and were landed by hand.
+Chunks drain the rest over successive weekly runs (at most 40 non-merge commits each), each
+re-confirming the already-ported ones as `already-covered`. Do **not** re-baseline
+`reviewed_through` to upstream HEAD to skip the backlog: that choice was rejected.
 
 ## Guardrails
 
 - **One PR at a time.** The guard stops (success) when an open PR has the `upstream-sync` label
   or an `upstream-sync/` head branch. `concurrency: upstream-sync` with
   `cancel-in-progress: false` prevents overlapping runs.
-- **Human-only merge and push to main.** The agent job has `contents: read` and
+- **Auto-merge after green, never direct push.** The agent job has `contents: read` and
   `persist-credentials: false`; it cannot push. Only `publish` can write, and it pushes only a
-  new `upstream-sync/<date>-<shortsha>` branch and opens a PR. It never pushes `main` and never
-  merges. A branch ruleset (below) enforces PR-only merges on `main`.
+  new `upstream-sync/<date>-<shortsha>` branch, opens a PR and runs `gh pr merge --auto --squash`
+  with the App token. Nothing pushes `main`; a branch ruleset (below) enforces PR-only merges and
+  the required CI checks on `main`. The bot never self-approves (no approval review is created).
+- **Chunked state advance.** `guard` bounds each run to at most 40 non-merge commits and
+  `policy`/`publish` advance `reviewed_through` only to that chunk's end SHA; the watermark moves
+  only when the auto-merge PR merges. A chunk whose agent changes exceed 30 files or 1500 lines
+  fails `policy` as before (the agent must prioritize, skip the excess with a reason, or flag a
+  human decision). The 45-minute agent timeout is unchanged.
+- **Triage human-decision guard.** Auto-merge is only safe if the triage never hides a decision
+  that belongs to a person. `policy` fails when any triage line matches `/human decision/i`
+  other than the exact line `No human decision needed.` (so the required "no human decision
+  needed" statement passes, while `## Human decision`, "Needs human decision" and similar
+  markers fail). The prompt requires `## Human decision` only when a decision is needed.
+  This guard is the backstop for dropping the required human approval on `main`.
 - **No edits to ground truth or harness.** The prompt forbids touching `**/cases.jsonl`,
   `**/original/**`, `.github/workflows/**`, `.github/actions/**`, `scripts/**`, `AGENTS.md` and
   `.github/upstream-state.json`; `scripts/check-pr-policy.sh` enforces it independently and also
@@ -93,13 +127,15 @@ guard's watermark, policy/publish fail instead of overwriting.
   changed lines. The state file is allowed only as the single bump and still counts toward the
   limits.
 - **Gates are re-run on a clean checkout.** The `policy` job applies the patch to a fresh
-  checkout of the default branch and runs `verify`, both gates and the sync-case replay; the
-  `publish` job cannot start unless `policy` succeeds.
+  checkout of the default branch and runs `verify`, both gates, the `examples/hello` build, the
+  sync-case replay, and the mutation selftest (the same unclamped-`page_window` check as CI's
+  `mutation-selftest`); the `publish` job cannot start unless `policy` succeeds.
 - **Untrusted upstream text.** Upstream commits and files are fetched read-only and read as data.
   The prompt is a fixed file in this repository, is passed as a quoted argument (never
   interpolated into `eval` or a shell string with upstream text), and the agent has no write
   token. Upstream can still try prompt injection in commit messages/files: the policy check,
-  clean-checkout gates and human review are the backstop.
+  clean-checkout gates, mutation selftest and triage human-decision guard are the backstop; a
+  human can still review or close the PR before checks finish.
 - **Pinned toolchain.** Blood 0.0.26 is downloaded from its release and checked against the
   pinned SHA-256 (also cross-checked against the release's `SHA256SUMS.txt`); the OpenCode CLI
   is pinned to `@opencode/cli@2.7.0`; GitHub Actions are pinned to commit SHAs.
@@ -119,7 +155,7 @@ below is for `OWNER/REPO` (the fork or repository that should run the sync).
 3. **Webhook**: uncheck **Active** (no webhook is needed).
 4. **Repository permissions**:
    - **Contents: Read and write** (push the branch)
-   - **Pull requests: Read and write** (open the PR, set the label)
+   - **Pull requests: Read and write** (open the PR, set the label, enable auto-merge)
    - Metadata: Read-only (granted automatically)
    - Leave **Workflows: No access** (do **not** grant it; the sync never edits workflows).
 5. **Where can this GitHub App be installed?**: Only on this account.
@@ -159,13 +195,13 @@ workflow passes `app-id: ${{ vars.APP_ID }}`.)
 
 ```sh
 gh label create upstream-sync --repo OWNER/REPO --force --color 0e8a16 \
-  --description "Agent-generated upstream sync PR; requires human review"
+  --description "Agent-generated upstream sync PR; auto-merges when required checks pass"
 ```
 
 ### 4. Protect `main` and require the CI checks
 
-Run this once (replace `OWNER/REPO`). It requires a pull request, one approval, and the four CI
-jobs from `.github/workflows/ci.yml` as required status checks:
+Run this once (replace `OWNER/REPO`). It requires a pull request, **zero approvals**, and the
+four CI jobs from `.github/workflows/ci.yml` as required status checks:
 
 - `policy-diff`
 - `gate (ubuntu-24.04)`
@@ -195,7 +231,7 @@ gh api repos/OWNER/REPO/rulesets --method POST --input - <<'JSON'
         "dismiss_stale_reviews_on_push": true,
         "require_code_owner_review": false,
         "require_last_push_approval": false,
-        "required_approving_review_count": 1,
+        "required_approving_review_count": 0,
         "required_review_thread_resolution": true
       }
     },
@@ -215,6 +251,16 @@ gh api repos/OWNER/REPO/rulesets --method POST --input - <<'JSON'
 }
 JSON
 ```
+
+Why `"required_approving_review_count": 0`: the sync PR is opened by the GitHub App and
+auto-merges (`gh pr merge --auto --squash`) as soon as the required checks pass. With one required
+approval, auto-merge would wait forever unless someone approved, and the alternative — letting the
+bot approve its own PR — is not allowed. Zero required approvals lets the bot's auto-merge land a
+green PR, while human review stays possible before the checks finish. The backstop is the
+`policy` job's triage human-decision guard (any triage line matching `/human decision/i` other
+than `No human decision needed.` fails the run before `publish`), plus the policy check and
+clean-checkout gates. If you prefer mandatory human review, set this back to `1` and stop relying
+on auto-merge (the PR will sit until a person approves it).
 
 The same ruleset can be created in Settings → Rules → Rulesets (target the `main` branch), with
 those exact check names. The job names come from the `name:` fields in `ci.yml`; if you rename a
@@ -244,12 +290,15 @@ gh run watch --repo OWNER/REPO
 - If upstream has no new commits past `reviewed_through`, `guard` notices "already reviewed
   through" and stops green.
 - If upstream is ahead and everything is configured, the run continues through `agent` →
-  `policy` → `publish` and opens an `upstream-sync: <from7>..<to7>` PR labelled `upstream-sync`.
+  `policy` → `publish` and opens an `upstream-sync: <from7>..<chunk_end7>` PR labelled
+  `upstream-sync` with auto-merge enabled (squash); it merges once the required checks pass.
 
 Watch a run with `gh run list --workflow upstream-sync.yml --repo OWNER/REPO` and
 `gh run watch --repo OWNER/REPO`. Read the PR body (triage + gate summary) and the run's
-`upstream-sync` and `upstream-policy-evidence` artifacts before deciding. **Do not merge the PR
-without reading the triage.**
+`upstream-sync` and `upstream-policy-evidence` artifacts. The PR merges on its own when the
+required checks pass and the triage said `No human decision needed.`; if the triage asked for a
+human decision, `policy` fails and no PR is published. Reading the triage before the checks
+finish is still a good idea; a human can close the PR or request changes at any time.
 
 You can also exercise the checks locally: `bash scripts/check-pr-policy.sh origin/main`,
 `python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl`, and the gates
@@ -278,6 +327,10 @@ from `AGENTS.md`.
   the plan's per-minute rate. Model usage is billed by your provider through `ANTHROPIC_API_KEY`.
 - To cap spend, use a cheap model in `OPENCODE_MODEL`, disable the workflow, or keep the
   schedule at most weekly.
+- A large backlog drains in chunks of at most 40 non-merge commits per run: the first runs after
+  enabling the workflow each spend one agent session on one chunk, and the watermark advances one
+  chunk per merged auto-merge PR. Every `policy` run now also spends the mutation selftest and
+  example build (a few extra minutes of `ubuntu-24.04`).
 
 ## State-file semantics
 
@@ -291,12 +344,14 @@ from `AGENTS.md`.
 }
 ```
 
-- `reviewed_through` is the last upstream commit a human reviewed (or that was recorded as
-  reviewed). The guard compares it to the current upstream `main` commit; if they differ, the
-  range to triage is `reviewed_through..upstream/main`.
-- `publish` advances `reviewed_through` to the upstream head sha the guard observed, inside the
-  same PR that carries the ported changes (or a state-only PR when the agent changed no code).
-  The watermark moves only when that PR is merged.
+- `reviewed_through` is the last upstream commit triaged (or recorded as reviewed). The guard
+  compares it to the current upstream `main` commit; if they differ, the chunk to triage is
+  `reviewed_through..chunk_end`, where `chunk_end` is the 40th non-merge commit after
+  `reviewed_through` (or upstream `main` when fewer remain). Later commits wait for later runs.
+- `publish` advances `reviewed_through` to `chunk_end`, inside the same PR that carries the
+  ported changes (or a state-only PR when the agent changed no code). The watermark moves only
+  when that PR is merged (auto-merge when the required checks pass). The PR title and commit
+  subject name the chunk `<from7>..<chunk_end7>`; the agent triages only that range.
 - If `reviewed_through` is not an ancestor of upstream `main` (for example upstream rewrote
   history) or the state file is malformed, the guard or agent fails loudly. A human fixes the
   state file in a PR to a current upstream commit.
@@ -309,7 +364,9 @@ from `AGENTS.md`.
   (`contents: read`, `pull-requests: read`). `agent` is `contents: read` only, checks out with
   `persist-credentials: false`, fetches upstream read-only and never merges it. `policy` is
   `contents: read` only and applies/commits the candidate patch only in its own checkout.
-  `publish` is the only job with `contents: write` and `pull-requests: write`.
+  `publish` is the only job with `contents: write` and `pull-requests: write`; it pushes a
+  branch, opens the PR, and enables auto-merge (it never approves or merges directly, and never
+  pushes `main`).
 - **Publish writes with a GitHub App token, not `GITHUB_TOKEN`.** `actions/create-github-app-token`
   mints a token scoped to `contents: write` + `pull-requests: write` for this repository only;
   the App has no `workflows` permission, so the token cannot modify `.github/workflows/**`.
@@ -326,8 +383,10 @@ from `AGENTS.md`.
   workflows and policy are human-owned; it is in the allowlist only for clarity). Upstream text is
   never spliced into a shell command; the prompt is read into a file, passed as one quoted
   argument to `opencode run`, and the agent has no GitHub write token. Every change it makes is
-  inspected by the separate `policy` job (policy + clean-checkout gates) before `publish` may
-  run, and a human must read the triage before merging.
+  inspected by the separate `policy` job (policy + clean-checkout gates + mutation selftest +
+  triage human-decision guard) before `publish` may run; the PR auto-merges only with green
+  required checks and a triage that asks for no human decision, and a human can still review or
+  close it before the checks finish.
 - **Secrets exposure.** `ANTHROPIC_API_KEY` and `APP_PRIVATE_KEY` are exposed only to the steps
   that need them (`guard` checks presence only; `agent` gets the model key; `publish` mints the
   App token). `APP_PRIVATE_KEY` is not passed to the agent job or its model session. The agent

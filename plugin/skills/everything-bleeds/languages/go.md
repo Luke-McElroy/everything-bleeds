@@ -56,11 +56,16 @@ Blood tests named after each case id are the gate.
   (`.keys_view()` then `.sort()`) or iterate in recorded order (`std.Map` keeps insertion order)
   and check the case. `map[T]struct{}` → `std.Set<T>` (`.insert(move x) -> bool`, `.contains(x)`,
   `.items_view()`); sort before output.
-- **Structs, methods, embedding**: structs → `pub struct` (fields `pub`/`priv`, one per line, no
-  commas); pointer-receiver mutation → a `mut` borrow at the call site; value receivers → plain
-  parameters; `NewX(...)` → `pub fn X.new(...)`; embedding → a field plus forwarding functions (no
-  promoted methods); `String() string` → a `.message`/display function returning the recorded text —
-  do not assume `@derive(Show)` matches Go's `fmt` output.
+- **Structs with methods**: a pointer-receiver struct made by `New` or `New<Type>`
+  (`NewStore(limit int) (*Store, error)` with `Put` and `Count`) is ported as a whole: one
+  `pub struct Store` holding its state, the constructor as `pub fn Store.new(...)` returning it,
+  and each method as a function taking the receiver first (mutation through a `mut` borrow at the
+  call site; value receivers → plain parameters). No mutex is needed for a single-threaded port:
+  calls on one value run one after another. A struct whose exported fields callers reach, an
+  embedded type, or one shared between goroutines stays Go-side, or becomes functions that take
+  its state as an explicit parameter (embedding → a field plus forwarding functions; no promoted
+  methods). `String() string` → a `.message`/display function returning the recorded text — do
+  not assume `@derive(Show)` matches Go's `fmt` output.
 - **Interfaces**: Go interfaces are implicit and structurally satisfied; the Blood skill shows no
   implicit interface satisfaction and no dynamic dispatch. Port the shapes the recorded cases
   actually instantiate: an interface with a small fixed set of implementations → an enum with one

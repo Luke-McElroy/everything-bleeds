@@ -1,9 +1,11 @@
 name: Upstream sync
 
 # Weekly (Monday 06:23 UTC) or manual upstream sync: an OpenCode agent triages
-# new commits in erkamyaman/rust-anything, ports Blood-relevant behavior behind
-# the repository's policy and gates, and opens a pull request for human review.
-# The agent never pushes to main and never merges. See docs/upstream-sync.md.
+# the next chunk of new commits in erkamyaman/rust-anything (at most 40
+# non-merge commits per run), ports Blood-relevant behavior behind the
+# repository's policy and gates, and opens a pull request with auto-merge
+# enabled once the required checks pass. The watermark advances only to the
+# chunk end, and never directly on main. See docs/upstream-sync.md.
 
 on:
   schedule:
@@ -30,10 +32,12 @@ jobs:
       configured: ${{ steps.decide.outputs.configured }}
       upstream_sha: ${{ steps.decide.outputs.upstream_sha }}
       reviewed_through: ${{ steps.decide.outputs.reviewed_through }}
+      chunk_end: ${{ steps.decide.outputs.chunk_end }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Decide whether to run the upstream sync
@@ -86,7 +90,39 @@ jobs:
             echo "::notice::upstream-sync: already reviewed through upstream main $upstream_sha; nothing to do"
             exit 0
           fi
-          echo "upstream-sync range: $from_sha..$upstream_sha"
+
+          # 2b. Bounded chunk: at most the next 40 non-merge commits after the
+          # watermark (or upstream main when fewer remain). Fetch upstream
+          # read-only to walk its history; the watermark advances only to this
+          # chunk end, so a backlog drains over successive runs.
+          git fetch --no-tags --filter=blob:none \
+            https://github.com/erkamyaman/rust-anything.git \
+            main:refs/remotes/upstream/main
+          fetched="$(git rev-parse refs/remotes/upstream/main)"
+          if [ "$fetched" != "$upstream_sha" ]; then
+            echo "::error::upstream-sync: upstream main moved during this run (guard saw $upstream_sha, fetched $fetched); rerun next cycle" >&2
+            exit 1
+          fi
+          chunk_list="$(mktemp)"
+          git rev-list --reverse --no-merges "$from_sha..refs/remotes/upstream/main" > "$chunk_list"
+          commits_in_range="$(wc -l < "$chunk_list" | tr -d ' ')"
+          chunk_end="$(head -n 40 "$chunk_list" | tail -n 1)"
+          rm -f "$chunk_list"
+          if [ "$commits_in_range" -le 40 ] || [ -z "$chunk_end" ]; then
+            chunk_end="$upstream_sha"
+          fi
+          case "$chunk_end" in
+            *[!0-9a-f]*|"")
+              echo "::error::upstream-sync: could not compute a valid chunk end (got: $chunk_end)" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#chunk_end}" -ne 40 ]; then
+            echo "::error::upstream-sync: chunk end is not a 40-char sha: $chunk_end" >&2
+            exit 1
+          fi
+          echo "chunk_end=$chunk_end" >> "$GITHUB_OUTPUT"
+          echo "upstream-sync chunk: $commits_in_range non-merge commits in $from_sha..$upstream_sha; triaging $from_sha..$chunk_end (chunk end $chunk_end)"
 
           # 3. Configuration: repo vars OPENCODE_MODEL + APP_ID, secrets ANTHROPIC_API_KEY + APP_PRIVATE_KEY.
           missing=()
@@ -122,23 +158,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch upstream main read-only and list commits
+      - name: Fetch upstream main read-only and list the chunk's commits
         env:
-          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          UPSTREAM_MAIN_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          UPSTREAM_SHA: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
         run: |
           set -euo pipefail
           git fetch --no-tags https://github.com/erkamyaman/rust-anything.git main:refs/remotes/upstream/main
           fetched="$(git rev-parse refs/remotes/upstream/main)"
-          if [ "$fetched" != "$UPSTREAM_SHA" ]; then
-            echo "::error::upstream main moved during this run (guard saw $UPSTREAM_SHA, fetched $fetched); rerun next cycle" >&2
+          if [ "$fetched" != "$UPSTREAM_MAIN_SHA" ]; then
+            echo "::error::upstream main moved during this run (guard saw $UPSTREAM_MAIN_SHA, fetched $fetched); rerun next cycle" >&2
             exit 1
           fi
+          # Recompute the chunk end the guard chose: the 40th non-merge commit
+          # after FROM_SHA, or upstream main when fewer remain.
+          chunk_list="$(mktemp)"
+          git rev-list --reverse --no-merges "$FROM_SHA..refs/remotes/upstream/main" > "$chunk_list"
+          commits_in_range="$(wc -l < "$chunk_list" | tr -d ' ')"
+          expected_chunk_end="$(head -n 40 "$chunk_list" | tail -n 1)"
+          rm -f "$chunk_list"
+          if [ "$commits_in_range" -le 40 ] || [ -z "$expected_chunk_end" ]; then
+            expected_chunk_end="$UPSTREAM_MAIN_SHA"
+          fi
+          if [ "$expected_chunk_end" != "$UPSTREAM_SHA" ]; then
+            echo "::error::chunk end mismatch: guard chose $UPSTREAM_SHA, recomputed $expected_chunk_end; upstream history changed, rerun next cycle" >&2
+            exit 1
+          fi
+          echo "upstream-sync chunk: $commits_in_range non-merge commits in $FROM_SHA..$UPSTREAM_MAIN_SHA; triaging $FROM_SHA..$UPSTREAM_SHA"
           mkdir -p "$RUNNER_TEMP/upstream-sync-artifacts"
           git rev-parse HEAD > "$RUNNER_TEMP/upstream-sync-artifacts/base-commit.txt"
           git config user.name "upstream-sync-agent"
           git config user.email "upstream-sync-agent@users.noreply.github.com"
-          git log --format='%H %ad %s' --date=short "$FROM_SHA..refs/remotes/upstream/main" \
+          git log --format='%H %ad %s' --date=short "$FROM_SHA..$UPSTREAM_SHA" \
             | tee "$RUNNER_TEMP/upstream-sync-artifacts/upstream-commits.txt"
 
       - name: Install Blood 0.0.26
@@ -159,7 +211,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
-          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          UPSTREAM_SHA: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
         run: |
           set -euo pipefail
@@ -249,9 +301,37 @@ jobs:
           cp "$RUNNER_TEMP/upstream-sync/opencode-agent.jsonl" "$ev/opencode-agent.jsonl"
           cp "$RUNNER_TEMP/upstream-sync/upstream-commits.txt" "$ev/upstream-commits.txt"
 
+      - name: Refuse auto-merge when the triage asks for a human decision
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          triage = Path(os.environ["RUNNER_TEMP"]) / "upstream-sync" / "upstream-triage.md"
+          if not triage.is_file():
+              print("triage check: no upstream-triage.md artifact; skipping human-decision guard")
+              raise SystemExit(0)
+          text = triage.read_text(encoding="utf-8", errors="replace")
+          marker = re.compile(r"human decision", re.IGNORECASE)
+          negated = re.compile(r"no human decision needed", re.IGNORECASE)
+          hits = []
+          for number, line in enumerate(text.splitlines(), 1):
+              if marker.search(line) and not negated.search(line):
+                  hits.append(f"{number}: {line.strip()}")
+          if hits:
+              print("::error::triage asks for a human decision; refusing to auto-merge. Resolve it and rerun, or open a manual PR.", file=sys.stderr)
+              for hit in hits:
+                  print(f"  {hit}", file=sys.stderr)
+              raise SystemExit(1)
+          print("triage check: no human-decision marker; auto-merge allowed")
+          PY
+
       - name: Apply patch and state bump on a candidate commit
         env:
-          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          CHUNK_END: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
         run: |
           set -euo pipefail
@@ -273,7 +353,9 @@ jobs:
                   f"upstream-state.json reviewed_through {data.get('reviewed_through')!r} "
                   f"!= guard reviewed_through {os.environ['FROM_SHA']!r}; main moved"
               )
-          data["reviewed_through"] = os.environ["UPSTREAM_SHA"]
+          if os.environ["CHUNK_END"] == os.environ["FROM_SHA"]:
+              raise SystemExit("guard chunk_end equals reviewed_through; nothing to advance")
+          data["reviewed_through"] = os.environ["CHUNK_END"]
           p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           PY
           git config user.name "upstream-sync-policy"
@@ -320,12 +402,96 @@ jobs:
           run_check "./everything-bleeds verify" ./everything-bleeds verify
           run_check "./everything-bleeds gate --allow-no-cases ." ./everything-bleeds gate --allow-no-cases .
           run_check "./everything-bleeds gate examples/hello" ./everything-bleeds gate examples/hello
+          run_check "blood build examples/hello" bash -c 'cd examples/hello && blood build'
           run_check "python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl" python3 scripts/check_sync_cases.py ./everything-bleeds tools/sync/cases.jsonl
           rm -f "$ev/last.txt"
           if [ "$status" -ne 0 ]; then
             echo "::error::gates failed on the agent patch; see the upstream-policy-evidence artifact" >&2
           fi
           exit "$status"
+
+      - name: Mutation selftest (unclamped page_window must fail the gate)
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          rc=0
+          python3 - <<'PY' > "$ev/mutation-selftest.txt" 2>&1 || rc=$?
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          repo = Path.cwd()
+          binary = (repo / "everything-bleeds").resolve()
+          src = repo / "examples" / "hello"
+          tmp = Path(tempfile.mkdtemp(prefix="mutation-selftest-"))
+          try:
+              control = tmp / "hello-control"
+              mutant = tmp / "hello-mutant"
+              ignore = shutil.ignore_patterns(".blood", "hello", "*.exe", "*.o", "*.a", "*.so", "*.dylib", "*.dll")
+              shutil.copytree(src, control, ignore=ignore)
+              shutil.copytree(src, mutant, ignore=ignore)
+
+              # Control: the unmodified example passes the gate.
+              before = subprocess.run(
+                  [str(binary), "gate", str(control)],
+                  capture_output=True,
+                  text=True,
+              )
+              print("--- control gate (expect pass) ---")
+              print(before.stdout, end="")
+              if before.stderr:
+                  print(before.stderr, end="", file=sys.stderr)
+              if before.returncode != 0 or "gate: pass" not in before.stdout:
+                  print("mutation-selftest: FAIL: unmodified example did not pass the gate", file=sys.stderr)
+                  sys.exit(1)
+
+              # Mutant: remove the clamp on start in page_window (case 04).
+              pages = mutant / "src" / "pages.blood"
+              text = pages.read_text()
+              old = "    let start = std.num.min((page - 1) * per_page, total)\n"
+              new = "    let start = (page - 1) * per_page\n"
+              if text.count(old) != 1:
+                  print("mutation-selftest: FAIL: could not find the clamp line in src/pages.blood", file=sys.stderr)
+                  sys.exit(1)
+              pages.write_text(text.replace(old, new))
+
+              after = subprocess.run(
+                  [str(binary), "gate", str(mutant)],
+                  capture_output=True,
+                  text=True,
+              )
+              output = after.stdout + after.stderr
+              print("--- mutant gate (expect fail on case 04) ---")
+              print(after.stdout, end="")
+              if after.stderr:
+                  print(after.stderr, end="", file=sys.stderr)
+
+              problems = []
+              if after.returncode == 0:
+                  problems.append("gate exited 0 for the unclamped port")
+              if "gate: fail" not in after.stdout:
+                  problems.append("output lacks 'gate: fail'")
+              if "FAIL: blood test" not in after.stdout:
+                  problems.append("output lacks 'FAIL: blood test'")
+              if "case 04" not in output:
+                  problems.append("output does not name case 04 (the clamp case)")
+              if problems:
+                  print("mutation-selftest: FAIL: " + "; ".join(problems), file=sys.stderr)
+                  sys.exit(1)
+              print("mutation-selftest: pass (unmodified example passes; unclamped port fails gate on case 04)")
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          PY
+          cat "$ev/mutation-selftest.txt" >> "$ev/gates.txt"
+          if [ "$rc" -eq 0 ]; then
+            echo "- mutation-selftest: pass" >> "$ev/gate-summary.md"
+          else
+            echo "- mutation-selftest: FAIL (exit $rc; see mutation-selftest.txt and gates.txt)" >> "$ev/gate-summary.md"
+            echo "::error::mutation-selftest failed on the agent patch; see the upstream-policy-evidence artifact" >&2
+            exit "$rc"
+          fi
 
       - name: Upload policy evidence
         if: always()
@@ -378,7 +544,7 @@ jobs:
 
       - name: Apply agent patch, bump state, commit (no triage in commit)
         env:
-          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          CHUNK_END: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
@@ -402,7 +568,9 @@ jobs:
                   f"upstream-state.json reviewed_through {data.get('reviewed_through')!r} "
                   f"!= guard reviewed_through {os.environ['FROM_SHA']!r}; main moved, not publishing"
               )
-          data["reviewed_through"] = os.environ["UPSTREAM_SHA"]
+          if os.environ["CHUNK_END"] == os.environ["FROM_SHA"]:
+              raise SystemExit("guard chunk_end equals reviewed_through; nothing to advance")
+          data["reviewed_through"] = os.environ["CHUNK_END"]
           p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           PY
           git config user.name "${APP_SLUG}[bot]"
@@ -412,8 +580,8 @@ jobs:
             echo "::error::nothing to commit after applying the patch and state bump" >&2
             exit 1
           fi
-          git commit -m "upstream-sync: review erkamyaman/rust-anything to ${UPSTREAM_SHA:0:7}"
-          BRANCH="upstream-sync/$(date -u +%Y-%m-%d)-${UPSTREAM_SHA:0:7}"
+          git commit -m "upstream-sync: review erkamyaman/rust-anything ${FROM_SHA:0:7}..${CHUNK_END:0:7}"
+          BRANCH="upstream-sync/$(date -u +%Y-%m-%d)-${CHUNK_END:0:7}"
           echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
           git show --stat --oneline HEAD
 
@@ -425,10 +593,11 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')"
           git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$BRANCH"
 
-      - name: Create upstream-sync pull request
+      - name: Create upstream-sync pull request and enable auto-merge
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          UPSTREAM_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          UPSTREAM_MAIN_SHA: ${{ needs.guard.outputs.upstream_sha }}
+          CHUNK_END: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
         run: |
           set -euo pipefail
@@ -436,9 +605,9 @@ jobs:
           summary="$RUNNER_TEMP/upstream-policy-evidence/gate-summary.md"
           body="$RUNNER_TEMP/pr-body.md"
           {
-            echo "Agent-generated — requires human review; do not merge without reading triage."
+            echo "Agent-generated chunk sync. Auto-merge is enabled: this PR merges once the required checks pass, unless the triage asks for a human decision (policy refuses auto-merge then). Reading the triage before it merges is still welcome."
             echo
-            echo "Upstream range: ${FROM_SHA}..${UPSTREAM_SHA} (erkamyaman/rust-anything). The state file advances to ${UPSTREAM_SHA}."
+            echo "Upstream chunk: ${FROM_SHA}..${CHUNK_END} (erkamyaman/rust-anything; upstream main is ${UPSTREAM_MAIN_SHA}). The state file advances to ${CHUNK_END}; later chunks follow in later runs."
             echo
             echo "## Upstream triage"
             echo
@@ -451,7 +620,14 @@ jobs:
             echo "Full policy and gate output is attached to the workflow run as the upstream-policy-evidence artifact."
           } > "$body"
           gh label create upstream-sync --repo "$GITHUB_REPOSITORY" --force --color "0e8a16" \
-            --description "Agent-generated upstream sync PR; requires human review"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
-            --title "upstream-sync: ${FROM_SHA:0:7}..${UPSTREAM_SHA:0:7}" \
-            --body-file "$body" --label upstream-sync
+            --description "Agent-generated upstream sync PR; auto-merges when required checks pass"
+          pr_url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "upstream-sync: ${FROM_SHA:0:7}..${CHUNK_END:0:7}" \
+            --body-file "$body" --label upstream-sync)"
+          echo "PR: $pr_url"
+          # Auto-merge (squash) with the App token; never merge directly and
+          # never self-approve. The main ruleset requires 0 approvals for this
+          # path and the required CI checks gate the merge. If the triage asked
+          # for a human decision the policy job already failed, so publish never
+          # runs in that case.
+          gh pr merge "$pr_url" --auto --squash

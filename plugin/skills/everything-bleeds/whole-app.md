@@ -78,9 +78,10 @@ Seed branches (the tree grows from the answers):
 - **Checkpoints**: when you stop for the user's go-ahead (default: after each wave of the plan).
 - **Cutover**: switch at once, or run the Blood app beside the original first.
 
-Done when the frontier is empty and the user confirms you share one understanding. Write every
-decision to `blood/DECISIONS.md` as a short ADR, one section each, numbered in order and never
-renumbered; it is the source of truth for the rest of the port:
+Done when the frontier is empty and the user confirms you share one understanding (when nobody can
+answer, [SKILL.md](SKILL.md) says how to go on). Write every decision to `blood/DECISIONS.md` as a
+short ADR, one section each, numbered in order and never renumbered; it is the source of truth for
+the rest of the port:
 
 ```text
 ## ADR-007: Keep the config file format
@@ -239,6 +240,10 @@ uncovered in `DECISIONS.md`), do the lift on a copy first:
 4. Only when everything passes are the changes written back; a failure leaves the tree as it was
    and names the copy to look at. Fix each warning and each skipped target (packaging is yours,
    with the user), then report them.
+
+Once the lift passes, leave the check to whoever changes the port next, person or agent: put the
+`## How to check a change` block from [SKILL.md](SKILL.md) first in `blood/DECISIONS.md` (exact
+gate commands for the units, the app package and replay), and tell the user it is there.
 
 ## 7. Prove the app, then cut over
 

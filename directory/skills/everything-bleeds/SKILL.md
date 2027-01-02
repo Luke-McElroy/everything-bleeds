@@ -32,6 +32,27 @@ only as reference): read [whole-app.md](whole-app.md) first and follow it. It gr
 decisions, researches the dependencies, records the whole app, puts a Blood front door in front of
 the original, runs the steps below for every unit, then lifts the app to one pure Blood package.
 CLIs and libraries are the supported paths in v1; HTTP servers need more harness work (whole-app.md).
+Once the app is lifted and its replay passes, leave the check to whoever changes the port next,
+person or agent: put this first in `blood/DECISIONS.md`, and tell the user it is there.
+
+```markdown
+## How to check a change
+After any change to `blood/` or to the original, run the gate for the unit you touched from its
+directory: `everything-bleeds gate <unit-dir>` (built at the repository root, `./everything-bleeds
+gate <unit-dir>`). It checks that every `cases.jsonl` id has a `case NN` test, then runs `blood
+test`, `blood check` and `blood lint`. For a directory with no `cases.jsonl` (the app package, or
+the repository root), add `--allow-no-cases`: `everything-bleeds gate --allow-no-cases <dir>`.
+Also run `blood/app-cases/replay.sh -- <pure build>` for the app's recorded runs. Without the
+checker, `blood test`, `blood check` and `blood lint` are the same gate. The change is done when
+it passes.
+```
+
+**When nobody can answer** (a headless or background run, or the user said so): keep every check,
+and take your recommended answer wherever a step waits for the user; do not stop and do not skip
+the record or gate steps. Record the original before you write any Blood. Write each assumption
+to `blood/DECISIONS.md` as `Status: assumed` and list them at the end of the run. For a whole app
+run `blood/app-cases/replay.sh` and `everything-bleeds gate` as [whole-app.md](whole-app.md) says.
+Whatever loosens a check stays with the user: leave it red and report it.
 
 **A new app in Blood** (nothing to port: the user wants a new command-line tool): read
 [new-app.md](new-app.md) and follow it. The user's approved cases stand in for the original.
