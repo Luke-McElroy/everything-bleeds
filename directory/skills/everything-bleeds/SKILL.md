@@ -160,9 +160,11 @@ What to record:
   ([languages/rust.md](languages/rust.md)). Either way it runs twice and the two
   runs are compared: an input whose original answer is not stable (clock, randomness, hash order)
   is not a case until the recorder pins it (fixed clock, fixed seed) or drops it. With the tool,
-  a `stable: no` line means the two runs wrote different `cases.jsonl`; fix the recorder before
+  a `record: unstable recording` message (and exit 1, with the previous `cases.jsonl` restored)
+  means the two runs wrote different `cases.jsonl`; fix the recorder before
   porting. To see what changed after re-recording, `everything-bleeds diff-cases <old> <new>`
-  lists added, removed and changed ids and exits 1 if any changed.
+  lists added, removed and changed ids and exits 1 if any changed (or if either file fails
+  strict parsing).
 - Made-up values only, addresses at `example.com`. Never record real secrets or personal data.
 - If the original has tests, their inputs are your starting cases; the recorder becomes the
   characterization suite. Commit the recorder and `cases.jsonl`.

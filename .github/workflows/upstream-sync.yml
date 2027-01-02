@@ -1,11 +1,12 @@
 name: Upstream sync
 
 # Weekly (Monday 06:23 UTC) or manual upstream sync: an OpenCode agent triages
-# the next chunk of new commits in erkamyaman/rust-anything (at most 40
-# non-merge commits per run), ports Blood-relevant behavior behind the
-# repository's policy and gates, and opens a pull request with auto-merge
-# enabled once the required checks pass. The watermark advances only to the
-# chunk end, and never directly on main. See docs/upstream-sync.md.
+# the next chunk of new commits in erkamyaman/rust-anything (up to 40 non-merge
+# commits along upstream's first-parent mainline per run, best effort across a
+# mainline merge), ports Blood-relevant behavior behind the repository's policy
+# and gates, and opens a pull request with auto-merge enabled once the required
+# checks pass. The watermark advances only to the chunk end, and never directly
+# on main. See docs/upstream-sync.md.
 
 on:
   schedule:
@@ -55,9 +56,12 @@ jobs:
           echo "proceed=false" >> "$GITHUB_OUTPUT"
           echo "configured=false" >> "$GITHUB_OUTPUT"
 
-          # 1. One open upstream-sync PR at a time (labelled, or on an upstream-sync/ branch).
-          open_prs="$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName,labels \
-            --jq '[.[] | select((.headRefName | startswith("upstream-sync/")) or (((.labels | map(.name)) | index("upstream-sync")) != null))] | length')"
+          # 1. One open upstream-sync PR at a time (head branch upstream-sync/...).
+          # No label is used: the branch prefix is the reliable marker, and
+          # publish no longer creates or sets labels, so its App token needs no
+          # issues:write permission.
+          open_prs="$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("upstream-sync/"))] | length')"
           if [ "$open_prs" -ge 1 ]; then
             echo "::notice::upstream-sync: $open_prs open upstream-sync PR(s) already exist; skipping this run"
             exit 0
@@ -91,10 +95,15 @@ jobs:
             exit 0
           fi
 
-          # 2b. Bounded chunk: at most the next 40 non-merge commits after the
-          # watermark (or upstream main when fewer remain). Fetch upstream
-          # read-only to walk its history; the watermark advances only to this
-          # chunk end, so a backlog drains over successive runs.
+          # 2b. Bounded chunk along upstream's first-parent mainline: the furthest
+          # first-parent commit after the watermark whose from..candidate range
+          # holds at most 40 non-merge commits (or upstream main when the whole
+          # range fits). Merges on the mainline bring side branches in; if a
+          # single mainline step already exceeds 40 non-merge commits we still
+          # take that step so progress is monotone and never stalls (the cap is
+          # best effort per mainline merge; see docs/upstream-sync.md). Fetch
+          # upstream read-only to walk its history; the watermark advances only
+          # to this chunk end, so a backlog drains over successive runs.
           git fetch --no-tags --filter=blob:none \
             https://github.com/erkamyaman/rust-anything.git \
             main:refs/remotes/upstream/main
@@ -103,13 +112,45 @@ jobs:
             echo "::error::upstream-sync: upstream main moved during this run (guard saw $upstream_sha, fetched $fetched); rerun next cycle" >&2
             exit 1
           fi
-          chunk_list="$(mktemp)"
-          git rev-list --reverse --no-merges "$from_sha..refs/remotes/upstream/main" > "$chunk_list"
-          commits_in_range="$(wc -l < "$chunk_list" | tr -d ' ')"
-          chunk_end="$(head -n 40 "$chunk_list" | tail -n 1)"
-          rm -f "$chunk_list"
-          if [ "$commits_in_range" -le 40 ] || [ -z "$chunk_end" ]; then
-            chunk_end="$upstream_sha"
+          tip_sha="$upstream_sha"
+          if ! git merge-base --is-ancestor "$from_sha" "$tip_sha"; then
+            echo "::error::upstream-sync: reviewed_through $from_sha is not an ancestor of upstream main $tip_sha (history rewritten?); fix .github/upstream-state.json by hand" >&2
+            exit 1
+          fi
+          total_nonmerge="$(git rev-list --count --no-merges "$from_sha..$tip_sha")"
+          if [ "$total_nonmerge" -le 40 ]; then
+            chunk_end="$tip_sha"
+          else
+            mapfile -t mainline < <(git rev-list --first-parent --reverse "$from_sha..$tip_sha")
+            eligible=()
+            for cand in "${mainline[@]}"; do
+              if git merge-base --is-ancestor "$from_sha" "$cand"; then
+                eligible+=("$cand")
+              fi
+            done
+            n="${#eligible[@]}"
+            if [ "$n" -eq 0 ]; then
+              echo "::error::upstream-sync: no first-parent mainline commit after $from_sha descends from it" >&2
+              exit 1
+            fi
+            # Non-merge counts are non-decreasing along first-parent ancestry;
+            # binary search for the furthest candidate within the 40 cap. If
+            # even the first step exceeds 40 (one merge brought >40 side-branch
+            # commits), best=0 still takes it so the watermark advances.
+            lo=0
+            hi=$((n - 1))
+            best=0
+            while [ "$lo" -le "$hi" ]; do
+              mid=$(( (lo + hi) / 2 ))
+              mid_count="$(git rev-list --count --no-merges "$from_sha..${eligible[$mid]}")"
+              if [ "$mid_count" -le 40 ]; then
+                best="$mid"
+                lo=$((mid + 1))
+              else
+                hi=$((mid - 1))
+              fi
+            done
+            chunk_end="${eligible[$best]}"
           fi
           case "$chunk_end" in
             *[!0-9a-f]*|"")
@@ -121,8 +162,13 @@ jobs:
             echo "::error::upstream-sync: chunk end is not a 40-char sha: $chunk_end" >&2
             exit 1
           fi
+          if [ "$chunk_end" = "$from_sha" ] || ! git merge-base --is-ancestor "$from_sha" "$chunk_end"; then
+            echo "::error::upstream-sync: chunk end $chunk_end does not descend from reviewed_through $from_sha" >&2
+            exit 1
+          fi
+          commits_in_range="$(git rev-list --count --no-merges "$from_sha..$chunk_end")"
           echo "chunk_end=$chunk_end" >> "$GITHUB_OUTPUT"
-          echo "upstream-sync chunk: $commits_in_range non-merge commits in $from_sha..$upstream_sha; triaging $from_sha..$chunk_end (chunk end $chunk_end)"
+          echo "upstream-sync chunk: $commits_in_range non-merge commits in $from_sha..$chunk_end (chunk end $chunk_end); upstream main $tip_sha is $total_nonmerge non-merge commits ahead of $from_sha"
 
           # 3. Configuration: repo vars OPENCODE_MODEL + APP_ID, secrets ANTHROPIC_API_KEY + APP_PRIVATE_KEY.
           missing=()
@@ -139,6 +185,16 @@ jobs:
             fi
             echo "::warning::upstream-sync setup incomplete; missing ${missing[*]} — skipping this scheduled run (see docs/upstream-sync.md)"
             exit 0
+          fi
+
+          # 4. Auto-merge must be enabled on the repository: publish relies on
+          # `gh pr merge --auto --squash`. Fail loudly once the sync is
+          # configured (scheduled runs too, so the red run is visible);
+          # unconfigured runs keep their no-op behavior above.
+          auto_merge="$(gh api "repos/$REPO" --jq .allow_auto_merge)"
+          if [ "$auto_merge" != "true" ]; then
+            echo "::error::upstream-sync: repository setting 'Allow auto-merge' is disabled; enable it (Settings -> General -> Pull requests -> Allow auto-merge, or: gh repo edit $REPO --enable-auto-merge) so the sync PR can merge after the required checks pass" >&2
+            exit 1
           fi
 
           echo "proceed=true" >> "$GITHUB_OUTPUT"
@@ -171,21 +227,54 @@ jobs:
             echo "::error::upstream main moved during this run (guard saw $UPSTREAM_MAIN_SHA, fetched $fetched); rerun next cycle" >&2
             exit 1
           fi
-          # Recompute the chunk end the guard chose: the 40th non-merge commit
-          # after FROM_SHA, or upstream main when fewer remain.
-          chunk_list="$(mktemp)"
-          git rev-list --reverse --no-merges "$FROM_SHA..refs/remotes/upstream/main" > "$chunk_list"
-          commits_in_range="$(wc -l < "$chunk_list" | tr -d ' ')"
-          expected_chunk_end="$(head -n 40 "$chunk_list" | tail -n 1)"
-          rm -f "$chunk_list"
-          if [ "$commits_in_range" -le 40 ] || [ -z "$expected_chunk_end" ]; then
-            expected_chunk_end="$UPSTREAM_MAIN_SHA"
+          # Recompute the chunk end the guard chose, with the exact same
+          # first-parent algorithm: the furthest first-parent commit after
+          # FROM_SHA whose FROM_SHA..candidate range holds at most 40 non-merge
+          # commits (or upstream main when the whole range fits; a single
+          # mainline merge that exceeds 40 is still taken so progress never
+          # stalls).
+          tip_sha="$UPSTREAM_MAIN_SHA"
+          if ! git merge-base --is-ancestor "$FROM_SHA" "$tip_sha"; then
+            echo "::error::upstream-sync: reviewed_through $FROM_SHA is not an ancestor of upstream main $tip_sha (history rewritten?); fix .github/upstream-state.json by hand" >&2
+            exit 1
+          fi
+          total_nonmerge="$(git rev-list --count --no-merges "$FROM_SHA..$tip_sha")"
+          if [ "$total_nonmerge" -le 40 ]; then
+            expected_chunk_end="$tip_sha"
+          else
+            mapfile -t mainline < <(git rev-list --first-parent --reverse "$FROM_SHA..$tip_sha")
+            eligible=()
+            for cand in "${mainline[@]}"; do
+              if git merge-base --is-ancestor "$FROM_SHA" "$cand"; then
+                eligible+=("$cand")
+              fi
+            done
+            n="${#eligible[@]}"
+            if [ "$n" -eq 0 ]; then
+              echo "::error::upstream-sync: no first-parent mainline commit after $FROM_SHA descends from it" >&2
+              exit 1
+            fi
+            lo=0
+            hi=$((n - 1))
+            best=0
+            while [ "$lo" -le "$hi" ]; do
+              mid=$(( (lo + hi) / 2 ))
+              mid_count="$(git rev-list --count --no-merges "$FROM_SHA..${eligible[$mid]}")"
+              if [ "$mid_count" -le 40 ]; then
+                best="$mid"
+                lo=$((mid + 1))
+              else
+                hi=$((mid - 1))
+              fi
+            done
+            expected_chunk_end="${eligible[$best]}"
           fi
           if [ "$expected_chunk_end" != "$UPSTREAM_SHA" ]; then
             echo "::error::chunk end mismatch: guard chose $UPSTREAM_SHA, recomputed $expected_chunk_end; upstream history changed, rerun next cycle" >&2
             exit 1
           fi
-          echo "upstream-sync chunk: $commits_in_range non-merge commits in $FROM_SHA..$UPSTREAM_MAIN_SHA; triaging $FROM_SHA..$UPSTREAM_SHA"
+          commits_in_range="$(git rev-list --count --no-merges "$FROM_SHA..$UPSTREAM_SHA")"
+          echo "upstream-sync chunk: $commits_in_range non-merge commits in $FROM_SHA..$UPSTREAM_SHA (chunk end $UPSTREAM_SHA); upstream main $tip_sha is $total_nonmerge non-merge commits ahead of $FROM_SHA"
           mkdir -p "$RUNNER_TEMP/upstream-sync-artifacts"
           git rev-parse HEAD > "$RUNNER_TEMP/upstream-sync-artifacts/base-commit.txt"
           git config user.name "upstream-sync-agent"
@@ -193,7 +282,7 @@ jobs:
           git log --format='%H %ad %s' --date=short "$FROM_SHA..$UPSTREAM_SHA" \
             | tee "$RUNNER_TEMP/upstream-sync-artifacts/upstream-commits.txt"
 
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.30
         uses: ./.github/actions/install-blood
 
       - name: Set up Node for the OpenCode CLI
@@ -238,10 +327,11 @@ jobs:
           out="$RUNNER_TEMP/upstream-sync-artifacts"
           mkdir -p "$out"
           touch "$out/upstream-commits.txt" "$out/opencode-agent.jsonl"
-          if [ -f "$out/base-commit.txt" ]; then
+          if [ -f "$out/base-commit.txt" ] && [ -s "$out/base-commit.txt" ]; then
             base="$(cat "$out/base-commit.txt")"
           else
             base="$(git rev-parse HEAD)"
+            printf '%s\n' "$base" > "$out/base-commit.txt"
           fi
           # Stage everything the agent changed, except upstream-triage.md: its
           # text goes into the PR body, never into the commit. Diff against the
@@ -252,10 +342,12 @@ jobs:
           git rm --cached -q --ignore-unmatch upstream-triage.md 2>/dev/null || true
           git diff --cached "$base" --binary -- . ':(exclude)upstream-triage.md' > "$out/patch.diff"
           git diff --cached "$base" --stat -- . ':(exclude)upstream-triage.md' > "$out/patch-summary.txt"
-          if [ -f upstream-triage.md ]; then
+          # Never substitute a placeholder for a missing/empty triage: policy
+          # fails closed when the artifact is absent or empty.
+          if [ -s upstream-triage.md ]; then
             cp upstream-triage.md "$out/upstream-triage.md"
           else
-            echo "Agent produced no upstream-triage.md." > "$out/upstream-triage.md"
+            rm -f "$out/upstream-triage.md"
           fi
           ls -la "$out"
 
@@ -270,8 +362,8 @@ jobs:
 
   policy:
     name: policy
-    needs: agent
-    if: needs.guard.outputs.proceed == 'true'
+    needs: [guard, agent]
+    if: needs.guard.outputs.proceed == 'true' && needs.agent.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -294,14 +386,26 @@ jobs:
         run: |
           set -euo pipefail
           ev="$RUNNER_TEMP/evidence"
+          src="$RUNNER_TEMP/upstream-sync"
           mkdir -p "$ev"
-          cp "$RUNNER_TEMP/upstream-sync/patch.diff" "$ev/patch.diff"
-          cp "$RUNNER_TEMP/upstream-sync/patch-summary.txt" "$ev/patch-summary.txt"
-          cp "$RUNNER_TEMP/upstream-sync/upstream-triage.md" "$ev/upstream-triage.md"
-          cp "$RUNNER_TEMP/upstream-sync/opencode-agent.jsonl" "$ev/opencode-agent.jsonl"
-          cp "$RUNNER_TEMP/upstream-sync/upstream-commits.txt" "$ev/upstream-commits.txt"
+          for f in patch.diff patch-summary.txt opencode-agent.jsonl upstream-commits.txt base-commit.txt; do
+            if [ ! -f "$src/$f" ]; then
+              echo "::error::missing agent artifact: $f" >&2
+              exit 1
+            fi
+            cp "$src/$f" "$ev/$f"
+          done
+          # base.txt records the commit the agent started from; the policy job
+          # verifies its checkout HEAD equals it before applying the patch.
+          cp "$ev/base-commit.txt" "$ev/base.txt"
+          if [ -f "$src/upstream-triage.md" ]; then
+            cp "$src/upstream-triage.md" "$ev/upstream-triage.md"
+          fi
+          # Record the exact patch hash; publish must reproduce the same patch
+          # and the same tree hash as this validated candidate.
+          sha256sum "$ev/patch.diff" | awk '{ print $1 }' > "$ev/patch.sha256"
 
-      - name: Refuse auto-merge when the triage asks for a human decision
+      - name: Require a complete triage that ends with the no-human-decision verdict
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -310,23 +414,46 @@ jobs:
           import sys
           from pathlib import Path
 
+          VERDICT = "no human decision needed."
+          marker = re.compile(r"human[\s_-]*decision", re.IGNORECASE)
+
+          def fail(message):
+              print(f"::error::{message}", file=sys.stderr)
+              raise SystemExit(1)
+
           triage = Path(os.environ["RUNNER_TEMP"]) / "upstream-sync" / "upstream-triage.md"
           if not triage.is_file():
-              print("triage check: no upstream-triage.md artifact; skipping human-decision guard")
-              raise SystemExit(0)
+              fail("agent produced no upstream-triage.md; no PR created, watermark not advanced")
           text = triage.read_text(encoding="utf-8", errors="replace")
-          marker = re.compile(r"human decision", re.IGNORECASE)
-          negated = re.compile(r"no human decision needed", re.IGNORECASE)
+          lines = text.splitlines()
+          nonempty = [(i, line.strip()) for i, line in enumerate(lines) if line.strip()]
+          if not nonempty:
+              fail("agent produced no upstream-triage.md (empty file); no PR created, watermark not advanced")
+          last_index, last_line = nonempty[-1]
+          if last_line.lower() != VERDICT:
+              fail(
+                  "upstream-triage.md must end with the exact final line 'No human decision needed.' "
+                  "when no human decision is needed; a triage that needs a human decision (or lacks the "
+                  "verdict) fails closed: no PR opened, no auto-merge, watermark not advanced"
+              )
+          # Only the final verdict line may mention a human decision. Scan every
+          # other line (collapsed whitespace, so "Human  decision", "human-decision"
+          # and "human_decision" all hit) plus the collapsed remaining text (so
+          # "human\ndecision" across a newline hits too).
+          remaining = [(i, line) for i, line in enumerate(lines) if i != last_index]
           hits = []
-          for number, line in enumerate(text.splitlines(), 1):
-              if marker.search(line) and not negated.search(line):
-                  hits.append(f"{number}: {line.strip()}")
+          for i, line in remaining:
+              if marker.search(" ".join(line.split())):
+                  hits.append(f"{i + 1}: {line.strip()}")
+          collapsed_remaining = " ".join(" ".join(line.split()) for _, line in remaining)
+          if not hits and marker.search(collapsed_remaining):
+              hits.append("(human decision variant split across lines)")
           if hits:
-              print("::error::triage asks for a human decision; refusing to auto-merge. Resolve it and rerun, or open a manual PR.", file=sys.stderr)
+              print("::error::triage mentions a human decision outside the final 'No human decision needed.' verdict line; refusing to auto-merge and not opening a PR.", file=sys.stderr)
               for hit in hits:
                   print(f"  {hit}", file=sys.stderr)
               raise SystemExit(1)
-          print("triage check: no human-decision marker; auto-merge allowed")
+          print("triage check: ends with the exact 'No human decision needed.' verdict and mentions no other human decision; auto-merge allowed")
           PY
 
       - name: Apply patch and state bump on a candidate commit
@@ -335,12 +462,19 @@ jobs:
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
         run: |
           set -euo pipefail
-          git checkout -b upstream-sync-policy
-          if [ -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
-            git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
-          else
-            echo "agent patch is empty (state-only change)"
+          ev="$RUNNER_TEMP/evidence"
+          base="$(cat "$ev/base.txt")"
+          head="$(git rev-parse HEAD)"
+          if [ -z "$base" ] || [ "$base" != "$head" ]; then
+            echo "::error::base commit mismatch: agent/policy base is '$base' but the policy checkout HEAD is $head; main moved, rerun next cycle" >&2
+            exit 1
           fi
+          if [ ! -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
+            echo "::error::agent produced empty patch; no PR created — watermark not advanced" >&2
+            exit 1
+          fi
+          git checkout -b upstream-sync-policy
+          git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
           python3 - <<'PY'
           import json
           import os
@@ -362,13 +496,15 @@ jobs:
           git config user.email "upstream-sync-policy@users.noreply.github.com"
           git add -A
           git commit -m "upstream-sync candidate (policy and gates)"
+          # Record the validated tree hash; publish must reproduce exactly it.
+          git rev-parse "HEAD^{tree}" > "$ev/tree.txt"
 
-      - name: Check PR change policy against origin/main...HEAD
+      - name: Check PR change policy against origin/main...HEAD (bot mode)
         run: |
           set -euo pipefail
-          bash scripts/check-pr-policy.sh origin/main | tee "$RUNNER_TEMP/evidence/policy.txt"
+          bash scripts/check-pr-policy.sh --bot origin/main | tee "$RUNNER_TEMP/evidence/policy.txt"
 
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.30
         uses: ./.github/actions/install-blood
 
       - name: Build everything-bleeds
@@ -547,13 +683,32 @@ jobs:
           CHUNK_END: ${{ needs.guard.outputs.chunk_end }}
           FROM_SHA: ${{ needs.guard.outputs.reviewed_through }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          if [ -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
-            git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
-          else
-            echo "agent patch is empty (state-only PR)"
+          ev="$RUNNER_TEMP/upstream-policy-evidence"
+          # Re-verify that main and the checkout still equal the exact base the
+          # policy job validated; if main moved, do not publish an ungated tree.
+          base="$(cat "$ev/base.txt")"
+          head_now="$(git rev-parse HEAD)"
+          main_sha="$(git rev-parse origin/main)"
+          if [ -z "$base" ] || [ "$head_now" != "$base" ] || [ "$main_sha" != "$base" ]; then
+            echo "::error::main moved since policy validated (validated base $base, checkout HEAD $head_now, origin/main $main_sha); refusing to publish an ungated tree — rerun next cycle" >&2
+            exit 1
           fi
+          # The patch must be byte-identical to the patch policy validated.
+          want_patch="$(cat "$ev/patch.sha256")"
+          got_patch="$(sha256sum "$RUNNER_TEMP/upstream-sync/patch.diff" | awk '{ print $1 }')"
+          if [ -z "$want_patch" ] || [ "$want_patch" != "$got_patch" ]; then
+            echo "::error::patch hash mismatch: policy validated '$want_patch', publish has '$got_patch'; refusing to publish" >&2
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/upstream-sync/patch.diff" ]; then
+            echo "::error::agent produced empty patch; no PR created — watermark not advanced" >&2
+            exit 1
+          fi
+          git apply --binary "$RUNNER_TEMP/upstream-sync/patch.diff"
           # The triage note goes in the PR body, never in the commit.
           rm -f upstream-triage.md
           python3 - <<'PY'
@@ -581,7 +736,16 @@ jobs:
             exit 1
           fi
           git commit -m "upstream-sync: review erkamyaman/rust-anything ${FROM_SHA:0:7}..${CHUNK_END:0:7}"
-          BRANCH="upstream-sync/$(date -u +%Y-%m-%d)-${CHUNK_END:0:7}"
+          # The committed tree must equal the tree policy validated and gated.
+          want_tree="$(cat "$ev/tree.txt")"
+          got_tree="$(git rev-parse "HEAD^{tree}")"
+          if [ -z "$want_tree" ] || [ "$got_tree" != "$want_tree" ]; then
+            echo "::error::published tree $got_tree does not match the policy-validated tree '$want_tree'; refusing to publish" >&2
+            exit 1
+          fi
+          # Run id + attempt in the branch name: retries never collide on a
+          # non-fast-forward push of the same chunk.
+          BRANCH="upstream-sync/$(date -u +%Y-%m-%d)-${CHUNK_END:0:7}-r${RUN_ID}-a${RUN_ATTEMPT}"
           echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
           git show --stat --oneline HEAD
 
@@ -603,15 +767,19 @@ jobs:
           set -euo pipefail
           triage="$RUNNER_TEMP/upstream-sync/upstream-triage.md"
           summary="$RUNNER_TEMP/upstream-policy-evidence/gate-summary.md"
+          if [ ! -s "$triage" ]; then
+            echo "::error::missing upstream-triage.md artifact; policy should have failed before publish; not opening a PR" >&2
+            exit 1
+          fi
           body="$RUNNER_TEMP/pr-body.md"
           {
-            echo "Agent-generated chunk sync. Auto-merge is enabled: this PR merges once the required checks pass, unless the triage asks for a human decision (policy refuses auto-merge then). Reading the triage before it merges is still welcome."
+            echo "Agent-generated chunk sync. The triage ends with the exact verdict line \`No human decision needed.\`, and policy/gates were re-run on this exact patch (base, patch hash and tree hash verified). Auto-merge is enabled: this PR merges once the required checks pass. Reading the triage before it merges is still welcome."
             echo
-            echo "Upstream chunk: ${FROM_SHA}..${CHUNK_END} (erkamyaman/rust-anything; upstream main is ${UPSTREAM_MAIN_SHA}). The state file advances to ${CHUNK_END}; later chunks follow in later runs."
+            echo "Upstream chunk: ${FROM_SHA}..${CHUNK_END} (erkamyaman/rust-anything; upstream main is ${UPSTREAM_MAIN_SHA}). The chunk is up to 40 non-merge commits along upstream's first-parent mainline after ${FROM_SHA} (best effort across a mainline merge). The state file advances to ${CHUNK_END}; later chunks follow in later runs."
             echo
             echo "## Upstream triage"
             echo
-            if [ -f "$triage" ]; then cat "$triage"; else echo "Agent produced no upstream-triage.md."; fi
+            cat "$triage"
             echo
             echo "## Gate summary"
             echo
@@ -619,15 +787,13 @@ jobs:
             echo
             echo "Full policy and gate output is attached to the workflow run as the upstream-policy-evidence artifact."
           } > "$body"
-          gh label create upstream-sync --repo "$GITHUB_REPOSITORY" --force --color "0e8a16" \
-            --description "Agent-generated upstream sync PR; auto-merges when required checks pass"
           pr_url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "upstream-sync: ${FROM_SHA:0:7}..${CHUNK_END:0:7}" \
-            --body-file "$body" --label upstream-sync)"
+            --body-file "$body")"
           echo "PR: $pr_url"
           # Auto-merge (squash) with the App token; never merge directly and
           # never self-approve. The main ruleset requires 0 approvals for this
-          # path and the required CI checks gate the merge. If the triage asked
-          # for a human decision the policy job already failed, so publish never
-          # runs in that case.
+          # path and the required CI checks gate the merge. A triage that asks
+          # for a human decision (or lacks the exact final verdict line) fails
+          # policy, so publish never runs in that case.
           gh pr merge "$pr_url" --auto --squash

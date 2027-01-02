@@ -12,6 +12,13 @@ This script rebuilds the same fixture for each case and runs the Blood port
 script, normalizes the scratch root to `<ROOT>` the way the recorder did, and
 compares the observations to the case. Exit 0 only if every case matches.
 
+Every case must carry at least one expectation (`ok` with at least one
+recognized field, or at least one of `exit`, `stdout`, `stderr`, `files`,
+`error`); a gutted case with no expectations is an error, not a vacuous pass.
+Files whose bytes are not valid UTF-8 are represented as
+`{"binary_sha256": <hex>, "bytes": <len>}` instead of crashing the replay, so a
+binary file mismatch is still caught.
+
 Usage:
     python3 scripts/check_sync_cases.py [BINARY] [CASES]
 
@@ -19,6 +26,7 @@ Defaults: BINARY = <repo>/everything-bleeds, CASES = <repo>/tools/sync/cases.jso
 """
 
 import difflib
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +37,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Per-case replay timeout (seconds).
+TIMEOUT = 300
+
+OK_FIELDS = ("exit", "stdout", "stderr", "matches_canonical", "files")
+FAIL_FIELDS = ("exit", "stdout", "stderr", "files", "error")
+
 
 def usage() -> str:
     return "usage: python3 scripts/check_sync_cases.py [BINARY] [CASES]"
@@ -38,7 +52,16 @@ def write_files(root: Path, files: dict) -> None:
     for rel, content in files.items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content)
+        p.write_text(content, encoding="utf-8")
+
+
+def read_file_value(path: Path):
+    """File content as text, or a stable digest marker for non-UTF-8 bytes."""
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"binary_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def tree(root: Path, prefix: str) -> dict:
@@ -47,7 +70,7 @@ def tree(root: Path, prefix: str) -> dict:
     if root.is_dir():
         for p in sorted(root.rglob("*")):
             if p.is_file():
-                result[f"{prefix}/{p.relative_to(root).as_posix()}"] = p.read_text()
+                result[f"{prefix}/{p.relative_to(root).as_posix()}"] = read_file_value(p)
     return result
 
 
@@ -70,12 +93,18 @@ def replay(binary: Path, case: dict) -> dict:
             write_files(tmp / "skills" / "everything-bleeds", canonical)
         if pre:
             write_files(tmp, pre)
-        proc = subprocess.run(
-            [str(binary), "sync", str(tmp)],
-            cwd=str(tmp),
-            capture_output=True,
-            text=True,
-        )
+        try:
+            proc = subprocess.run(
+                [str(binary), "sync", str(tmp)],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            return {"timeout": True}
         files = {}
         files.update(tree(tmp / "plugin", "plugin"))
         files.update(tree(tmp / "directory", "directory"))
@@ -86,6 +115,7 @@ def replay(binary: Path, case: dict) -> dict:
             same = src.is_dir() and d.is_dir() and tree(src, "src") == tree(d, "src")
             matches[dest] = bool(same)
         return {
+            "timeout": False,
             "exit": proc.returncode,
             "stdout": norm(proc.stdout, tmp).splitlines(),
             "stderr": norm(proc.stderr, tmp).splitlines(),
@@ -105,6 +135,18 @@ def expected_from_case(case: dict) -> dict:
     if "error" in case:
         expected["error"] = case["error"]
     return expected
+
+
+def expectation_problem(case: dict):
+    """Return why a case has no usable expectations, or None when it has some."""
+    if "ok" in case:
+        ok = case["ok"]
+        if not isinstance(ok, dict) or not any(k in ok for k in OK_FIELDS):
+            return "'ok' has no recognized expected fields (expected at least one of: " + ", ".join(OK_FIELDS) + ")"
+        return None
+    if not any(k in case for k in FAIL_FIELDS):
+        return "no expected fields (need 'ok' or at least one of: " + ", ".join(FAIL_FIELDS) + ")"
+    return None
 
 
 def show_diff(field: str, expected, actual) -> None:
@@ -152,14 +194,22 @@ def main(argv: list) -> int:
         return 2
 
     cases = []
-    for lineno, line in enumerate(cases_path.read_text().splitlines(), 1):
+    for lineno, line in enumerate(cases_path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
-            cases.append(json.loads(line))
+            case = json.loads(line)
         except json.JSONDecodeError as exc:
             print(f"error: {cases_path}:{lineno}: malformed JSON: {exc}", file=sys.stderr)
             return 2
+        if not isinstance(case, dict):
+            print(f"error: {cases_path}:{lineno}: case is not a JSON object", file=sys.stderr)
+            return 2
+        problem = expectation_problem(case)
+        if problem is not None:
+            print(f"error: {cases_path}:{lineno}: case {case.get('id', '?')!r}: {problem}; refusing a vacuous case", file=sys.stderr)
+            return 2
+        cases.append(case)
     if not cases:
         print(f"error: {cases_path} has no cases", file=sys.stderr)
         return 2
@@ -173,6 +223,11 @@ def main(argv: list) -> int:
             name = args[0].get("scenario", "")
         expected = expected_from_case(case)
         actual = replay(binary, case)
+        if actual.get("timeout"):
+            failed += 1
+            print(f"sync case {case_id}: FAIL ({name})")
+            print(f"  timed out after {TIMEOUT}s running: {binary} sync <scratch-root>")
+            continue
         problems = compare(case, expected, actual)
         if problems:
             failed += 1

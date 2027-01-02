@@ -13,6 +13,9 @@ namespace everything_bleeds
 pub enum Failure {
     Missing { path: str }
     Io { text: str }
+    /// A canonical-tree entry that is neither a regular file nor a directory
+    /// (a symbolic link, say), which `sync` refuses to copy.
+    Unsupported { path: str }
 }
 
 fn io_failure(e: std.sys.IoError) -> Failure {
@@ -140,6 +143,7 @@ fn sync_failure_line(f: Failure) -> str {
     match f {
         .Missing { path } => copyplan.missing_canonical_line(path),
         .Io { text } => "sync: $text",
+        .Unsupported { path } => "sync: unsupported entry $path (only regular files and directories are copied)",
     }
 }
 
@@ -147,6 +151,7 @@ fn verify_failure_line(f: Failure) -> str {
     match f {
         .Missing { path } => copyplan.verify_missing_line(path),
         .Io { text } => "verify: $text",
+        .Unsupported { path } => "verify: unsupported entry $path (only regular files and directories are supported)",
     }
 }
 
@@ -203,11 +208,33 @@ fn rel_entries(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails { Fai
     out
 }
 
+/// Refuse a canonical tree that holds anything but regular files and
+/// directories: a symbolic link or other special entry could make `sync` copy
+/// bytes from outside the skill or delete the wrong tree. Runs before either
+/// destination is touched, so a refusal leaves both copies byte-identical.
+fn check_regular_tree(root: str, rel: str) needs { std.sys.Fs } fails { Failure } {
+    let entries = list_dir(if rel.is_empty() { root.clone() } else { copyplan.at(root, rel) })?
+    for entry in entries {
+        let child = if rel.is_empty() { entry.name.clone() } else { copyplan.rel_join(rel, entry.name) }
+        match entry.kind {
+            .File => {},
+            .Dir => check_regular_tree(root, child)?,
+            .Symlink => fail .Unsupported { path: copyplan.at(root, child) },
+            .Other => fail .Unsupported { path: copyplan.at(root, child) },
+        }
+    }
+}
+
 fn sync_tree(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
     let src = copyplan.at(root, copyplan.source())
     if !path_exists(src)? {
         fail .Missing { path: src }
     }
+    let src_stat = std.sys.Fs.stat(src) catch { e => fail io_failure(e) }
+    if src_stat.kind != .Dir {
+        fail .Unsupported { path: src }
+    }
+    check_regular_tree(src, "")?
     let entries = copyplan.sorted(rel_entries(src, "")?)
     let dests = copyplan.destinations()
     // Replace the previous copies: drop each subtree first, like `rm -rf`,
@@ -346,21 +373,32 @@ fn read_bytes_result(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
     try { .Ok(std.sys.Fs.read(path)?) } catch { e => .Err(std.text.show(e)) }
 }
 
-/// Print the problems found by `cases.parse_cases`: malformed lines at a line
-/// number, duplicate ids by case, and an empty file by path.
-fn print_case_issues(path: str, issues: [cases.CaseIssue]) -> Result<(), str> needs { std.sys.Stdio } {
+/// The lines describing the problems found by `cases.parse_cases`: malformed
+/// lines at a line number, duplicate ids by case, and an empty file by path.
+fn case_issue_lines(path: str, issues: [cases.CaseIssue]) -> Vec<str> {
+    let lines: Vec<str> = []
     for issue in issues {
         match issue.kind {
-            .MalformedLine => {
-                out_line("malformed: $path line ${issue.line}")?
-            },
-            .DuplicateId => {
-                out_line("duplicate: case ${issue.id}")?
-            },
-            .EmptyFile => {
-                out_line("empty: $path")?
-            },
+            .MalformedLine => lines.push("malformed: $path line ${issue.line}"),
+            .DuplicateId => lines.push("duplicate: case ${issue.id}"),
+            .EmptyFile => lines.push("empty: $path"),
         }
+    }
+    lines
+}
+
+/// Print parse issues on stdout (the `coverage` and `record` lines).
+fn print_case_issues(path: str, issues: [cases.CaseIssue]) -> Result<(), str> needs { std.sys.Stdio } {
+    for line in case_issue_lines(path, issues) {
+        out_line(line)?
+    }
+    .Ok(())
+}
+
+/// Print parse issues on stderr (malformed input to `diff-cases`).
+fn print_case_issues_err(path: str, issues: [cases.CaseIssue]) -> Result<(), str> needs { std.sys.Stdio } {
+    for line in case_issue_lines(path, issues) {
+        std.sys.Stdio.eprintln(line)
     }
     .Ok(())
 }
@@ -398,11 +436,60 @@ fn print_child(stdout: str, stderr: str) -> Result<(), str> needs { std.sys.Stdi
     .Ok(())
 }
 
+/// Whether a `.blood` file name is one `blood test` discovers: not hidden
+/// (no leading `.`, which skips editor and `.blood` store files) and ending in
+/// `.blood`.
+pub fn is_blood_source(name: str) -> bool {
+    !name.starts_with(".") && name.ends_with(".blood")
+}
+
+/// Whether a directory name is one `blood test` walks into: every visible
+/// directory, skipping hidden ones such as `.git` and `.blood`.
+pub fn is_scanned_dir(name: str) -> bool {
+    !name.starts_with(".")
+}
+
+/// Every visible `.blood` file under `unit`, as unit-relative paths, walking
+/// directories recursively the way `blood test` discovers tests (hidden
+/// directories skipped, any `.blood` file scanned, not only `*_tests.blood`).
+fn collect_blood_sources(unit: str, rel: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { unit.clone() } else { copyplan.at(unit, rel) }
+    let entries = list_dir_result(dir)?
+    let out: Vec<str> = []
+    for entry in entries {
+        let child = if rel.is_empty() { entry.name.clone() } else { copyplan.rel_join(rel, entry.name) }
+        match entry.kind {
+            .Dir => {
+                if is_scanned_dir(entry.name) {
+                    for nested in collect_blood_sources(unit, child)? {
+                        out.push(nested.clone())
+                    }
+                }
+            },
+            .File => {
+                if is_blood_source(entry.name) {
+                    out.push(child)
+                }
+            },
+            _ => {},
+        }
+    }
+    .Ok(out)
+}
+
+/// Every visible `.blood` source file under `unit`, sorted.
+pub fn blood_sources_in(unit: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let out = collect_blood_sources(unit, "")?
+    out.sort()
+    .Ok(out)
+}
+
 /// Check that every case id in `<unit>/cases.jsonl` has a real test named
-/// `case NN` in some `<unit>/src/*_tests.blood` file. The cases file is parsed
-/// strictly: malformed lines, duplicate ids and an empty file fail coverage.
-/// Prints each missing id, then `coverage: X/Y cases`. Only `allow_no_cases`
-/// (the `gate --allow-no-cases` form) lets a unit without cases.jsonl print
+/// `case NN` in some visible `.blood` file under `<unit>` (recursively, the
+/// same files `blood test` discovers). The cases file is parsed strictly:
+/// malformed lines, duplicate ids and an empty file fail coverage. Prints each
+/// missing id, then `coverage: X/Y cases`. Only `allow_no_cases` (the
+/// `gate --allow-no-cases` form) lets a unit without cases.jsonl print
 /// `coverage: skipped (no cases.jsonl)`; otherwise it is a failure.
 fn coverage_run(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
     let cases_path = copyplan.at(unit, "cases.jsonl")
@@ -422,25 +509,14 @@ fn coverage_run(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { st
     }
     let case_ids = scan.ids
     let total = case_ids.len()
-    let src_dir = copyplan.at(unit, "src")
-    // No *_tests.blood files (or no src/) leaves the test text empty, so every
-    // recorded case is reported missing.
+    // No .blood files leaves the test text empty, so every recorded case is
+    // reported missing.
+    let sources = blood_sources_in(unit)?
     let tests_text = ""
-    if exists_result(src_dir)? {
-        let entries = list_dir_result(src_dir)?
-        let names: Vec<str> = []
-        for entry in entries {
-            if entry.name.ends_with("_tests.blood") {
-                names.push(entry.name.clone())
-            }
-        }
-        names.sort()
-        for name in names {
-            let test_path = copyplan.at(src_dir, name)
-            let content = read_text_result(test_path)?
-            tests_text.push(content)
-            tests_text.push("\n")
-        }
+    for rel in sources {
+        let content = read_text_result(copyplan.at(unit, rel))?
+        tests_text.push(content)
+        tests_text.push("\n")
     }
     let test_scan = cases.scan_tests(tests_text)
     if test_scan.duplicates.len() > 0 {
@@ -463,6 +539,11 @@ fn coverage_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.
     coverage_run(unit, false)
 }
 
+/// Compare two recordings by case id. Both files are parsed strictly first:
+/// any malformed line, duplicate id, empty file or read failure prints the
+/// parse issues on stderr and exits 1 (like a missing file), never a
+/// misleading `0 added, 0 removed, 0 changed`. A clean diff exits 0 when the
+/// recordings match by id and 1 when any id was added, removed or changed.
 fn diff_cases_command(old_path: str, new_path: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
     if !exists_result(old_path)? {
         std.sys.Stdio.eprintln("diff-cases: missing $old_path")
@@ -474,6 +555,14 @@ fn diff_cases_command(old_path: str, new_path: str) -> Result<bool, str> needs {
     }
     let old_text = read_text_result(old_path)?
     let new_text = read_text_result(new_path)?
+    let old_scan = cases.parse_cases(old_text)
+    let new_scan = cases.parse_cases(new_text)
+    if old_scan.issues.len() > 0 || new_scan.issues.len() > 0 {
+        print_case_issues_err(old_path, old_scan.issues)?
+        print_case_issues_err(new_path, new_scan.issues)?
+        std.sys.Stdio.eprintln("diff-cases: malformed cases file")
+        return .Ok(false)
+    }
     let report: cases.DiffReport = cases.diff(old_text, new_text)
     let added = report.added.len()
     let removed = report.removed.len()
@@ -491,28 +580,296 @@ fn diff_cases_command(old_path: str, new_path: str) -> Result<bool, str> needs {
     .Ok(added == 0 && removed == 0 && changed == 0)
 }
 
-/// Put `cases.jsonl` back the way it was before a failed recording: previous
-/// bytes restored byte-for-byte, or any partial new file removed when there
-/// was no previous recording. `std.sys.Fs.write` replaces the file through a
-/// sibling temp and atomic rename, so no backup litter is left in the unit.
-fn record_restore(cases_path: str, had_previous: bool, previous_bytes: Vec<u8>) -> Result<(), str> needs { std.sys.Fs } {
-    if had_previous {
-        write_bytes_result(cases_path, previous_bytes)
-    } else {
-        remove_path_result(cases_path)
+/// Rename `from` to `to` (same-directory renames are atomic on POSIX), or an
+/// error text.
+fn rename_result(from: str, to: str) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(from, to)?
+        .Ok(())
+    } catch { e => .Err(std.text.show(e)) }
+}
+
+/// Parse an unsigned decimal string, or `.None` when it is not digits or is
+/// too large.
+pub fn parse_u64_option(text: str) -> Option<u64> {
+    try {
+        .Some(std.text.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
     }
+}
+
+/// Run budget for recorder and gate children: 600 seconds, or the number of
+/// seconds in `EVERYTHING_BLEEDS_TIMEOUT_SEC` when set to a positive integer.
+/// The override exists so a test can use a short timeout and still exercise
+/// the real timeout path.
+pub fn timeout_budget_ns() -> u64 needs { std.sys.Env } {
+    let fallback: u64 = 600_000_000_000u64
+    match std.sys.Env.var("EVERYTHING_BLEEDS_TIMEOUT_SEC") {
+        .None => fallback,
+        .Some(text) => {
+            match parse_u64_option(std.text.trim(text)) {
+                .Some(seconds) => {
+                    if seconds == 0 {
+                        fallback
+                    } else {
+                        seconds * 1_000_000_000u64
+                    }
+                },
+                .None => fallback,
+            }
+        },
+    }
+}
+
+/// Why a child command did not produce a normal exit: it ran out of its run
+/// budget (killed, with its process group, by `std.sys.Process.run_status`) or
+/// could not be started.
+enum RunFail {
+    TimedOut
+    Spawn { text: str }
+}
+
+/// Run `cmd` and answer its output, a timeout, or a spawn failure. A child
+/// that outlives `cmd`'s run budget is reported as `.TimedOut` whether the
+/// layer fails `IoError.TimedOut` or answers `Output.timed_out`.
+fn run_with_budget(cmd: std.sys.Command) -> Result<std.sys.Output, RunFail> needs { std.sys.Process } {
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if out.timed_out {
+            .Err(.TimedOut)
+        } else {
+            .Ok(out)
+        }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            match kind {
+                .TimedOut => .Err(.TimedOut),
+                _ => .Err(.Spawn { text: std.text.show(std.sys.IoError { kind: kind, path: path }) }),
+            }
+        },
+    }
+}
+
+/// `bytes` as strict UTF-8 text, or `.None` when they are not valid UTF-8.
+/// Never lossy: a recording that is not UTF-8 is refused, not mangled.
+pub fn utf8_text(bytes: Vec<u8>) -> Option<str> {
+    try {
+        .Some(std.text.from_utf8(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Open and exclusively lock the unit's record lock file. Two concurrent
+/// `record` runs in one unit cannot both hold it; the second fails with a
+/// clear message instead of clobbering the other's `cases.jsonl`.
+fn acquire_record_lock(path: str) -> Result<std.os.Fd, str> needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
+    } catch { e => return .Err(std.text.show(e)) }
+    match lock_record_file(fd, path) {
+        .Ok(()) => .Ok(fd),
+        .Err(message) => {
+            std.sys.close_quiet(move fd)
+            .Err(message)
+        },
+    }
+}
+
+/// Take the exclusive non-blocking flock on an open lock descriptor. Another
+/// holder (`.WouldBlock`) gets a clear message naming the lock file instead of
+/// waiting; the flock error's own path is empty.
+fn lock_record_file(fd: std.os.Fd, lock_path: str) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => {
+            match kind {
+                .WouldBlock => .Err("another record is already running in this unit ($lock_path is held)"),
+                _ => .Err(std.text.show(std.sys.IoError { kind: kind, path: path })),
+            }
+        },
+    }
+}
+
+/// Release the record lock: close the descriptor (dropping the flock) and
+/// remove the lock file, best-effort.
+fn release_record_lock(path: str, move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.close_quiet(move fd)
+    let _removed = remove_path_result(path)
+}
+
+/// What one recorder run produced: the raw bytes of its `cases.jsonl` and the
+/// same bytes decoded as strict UTF-8.
+struct Recorded {
+    bytes: Vec<u8>
+    text: str
+}
+
+/// The recorder run failed: print `record: <reason>`, restore the previous
+/// `cases.jsonl` byte-for-byte from the on-disk backup (or remove the partial
+/// new file when there was no previous recording) and answer a failed result.
+fn record_fail(cases_path: str, backup_path: str, had_previous: bool, reason: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("record: $reason")
+    match restore_previous(cases_path, backup_path, had_previous) {
+        .Ok(()) => {},
+        .Err(message) => std.sys.Stdio.eprintln("record: restore failed: $message (previous recording kept at $backup_path)"),
+    }
+    .Ok(false)
+}
+
+/// Put `cases.jsonl` back the way it was before a failed recording: rename the
+/// untouched backup over any partial new file (or fall back to writing the
+/// backup's raw bytes then removing it), or remove the partial new file when
+/// there was no previous recording. The backup holds raw bytes, so even a
+/// non-UTF-8 previous file is restored byte-for-byte.
+fn restore_previous(cases_path: str, backup_path: str, had_previous: bool) -> Result<(), str> needs { std.sys.Fs } {
+    if had_previous {
+        match rename_result(backup_path, cases_path) {
+            .Ok(()) => .Ok(()),
+            .Err(_) => {
+                let bytes = read_bytes_result(backup_path)?
+                write_bytes_result(cases_path, bytes)?
+                remove_path_result(backup_path)
+            },
+        }
+    } else {
+        if exists_result(cases_path)? {
+            remove_path_result(cases_path)
+        } else {
+            .Ok(())
+        }
+    }
+}
+
+/// Run the recorder once. `cases.jsonl` must already be absent; the recorder
+/// must exit 0, recreate it, and write strict UTF-8. Returns the recorded
+/// bytes and their text, or a failure reason (recorder output is echoed on a
+/// non-zero exit, as before).
+fn record_one_run(program: str, recorder_args: [str], unit: str, cases_path: str, budget_ns: u64) -> Result<Recorded, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    match remove_path_result(cases_path) {
+        .Ok(()) => {},
+        .Err(message) => return .Err(message),
+    }
+    let cmd = command_in(program, recorder_args, unit)
+    std.sys.timeout(mut cmd, budget_ns)
+    match run_with_budget(cmd) {
+        .Err(.TimedOut) => return .Err("timed out after $budget_ns ns"),
+        .Err(.Spawn { text }) => return .Err(text),
+        .Ok(out) => {
+            if exit_code(out.status) != 0 {
+                print_child(out.stdout, out.stderr)?
+                return .Err("recorder failed")
+            }
+        },
+    }
+    if !exists_result(cases_path)? {
+        return .Err("missing $cases_path")
+    }
+    let bytes = match read_bytes_result(cases_path) {
+        .Ok(bytes) => bytes,
+        .Err(message) => return .Err(message),
+    }
+    match utf8_text(bytes) {
+        .Some(text) => .Ok(Recorded { bytes: bytes, text: text }),
+        .None => .Err("recorded cases.jsonl is not valid UTF-8"),
+    }
+}
+
+/// The work `record_command` does while holding the unit's record lock.
+fn record_locked(unit: str, program: str, recorder_args: [str]) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let cases_path = copyplan.at(unit, "cases.jsonl")
+    let backup_path = copyplan.at(unit, ".cases.jsonl.record-backup")
+    if exists_result(backup_path)? {
+        std.sys.Stdio.eprintln("record: an interrupted run left a backup at $backup_path")
+        std.sys.Stdio.eprintln("record: restore it with `mv $backup_path $cases_path` (or remove it), then run record again")
+        return .Ok(false)
+    }
+    let had_previous = exists_result(cases_path)?
+    if had_previous {
+        // Move the previous ground truth aside atomically; from here on the
+        // only copy lives on disk at backup_path until success removes it.
+        match rename_result(cases_path, backup_path) {
+            .Ok(()) => {},
+            .Err(message) => {
+                std.sys.Stdio.eprintln("record: $message")
+                return .Ok(false)
+            },
+        }
+    }
+    let budget_ns = timeout_budget_ns()
+    let first = match record_one_run(program, recorder_args, unit, cases_path, budget_ns) {
+        .Ok(recorded) => recorded,
+        .Err(reason) => return record_fail(cases_path, backup_path, had_previous, reason),
+    }
+    let second = match record_one_run(program, recorder_args, unit, cases_path, budget_ns) {
+        .Ok(recorded) => recorded,
+        .Err(reason) => return record_fail(cases_path, backup_path, had_previous, reason),
+    }
+    if first.bytes != second.bytes {
+        return record_fail(cases_path, backup_path, had_previous, "unstable recording (run 1 and run 2 differ)")
+    }
+    let scan = cases.parse_cases(second.text)
+    if scan.issues.len() > 0 {
+        print_case_issues(cases_path, scan.issues)?
+        return record_fail(cases_path, backup_path, had_previous, "recorded cases.jsonl is malformed")
+    }
+    let count = scan.ids.len()
+    // The previous bytes are still at backup_path; diff against them before
+    // dropping the backup. A previous file that is not valid UTF-8 is named,
+    // never decoded lossily.
+    let previous_text: Option<str> = if had_previous {
+        match read_bytes_result(backup_path) {
+            .Ok(bytes) => utf8_text(bytes),
+            .Err(message) => return record_fail(cases_path, backup_path, had_previous, message),
+        }
+    } else {
+        .None
+    }
+    // The new recording is validated and stable: drop the backup, then print
+    // the success lines in the documented order.
+    match remove_path_result(backup_path) {
+        .Ok(()) => {},
+        .Err(message) => {
+            std.sys.Stdio.eprintln("record: $message (previous recording remains at $backup_path)")
+            return .Ok(false)
+        },
+    }
+    out_line("recorded: $count cases")?
+    out_line("stable: yes")?
+    if had_previous {
+        match previous_text {
+            .Some(old_text) => {
+                let report: cases.DiffReport = cases.diff(old_text, second.text)
+                out_line("changed since previous: ${report.added.len()} added, ${report.removed.len()} removed, ${report.changed.len()} changed")?
+            },
+            .None => out_line("previous: not valid UTF-8")?,
+        }
+    } else {
+        out_line("previous: none")?
+    }
+    .Ok(true)
 }
 
 /// Run the unit's recorder (`original/record.mjs`, `.py`, `.go` or `.sh`) with
 /// cwd = `<unit>` and a unit-relative script path, so either relative or
 /// absolute unit directories work and the recorder's own path joins resolve
 /// as documented (`sh original/record.sh`, `node original/record.mjs`).
-/// Snapshots any previous cases.jsonl, deletes cases.jsonl before EACH run and
-/// requires the recorder to recreate it. Valid, stable recordings stay;
-/// recorder failure, missing recreation, malformed cases or an unstable
-/// recording restore the previous file byte-for-byte (or remove the partial
-/// new one) and fail.
-fn record_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+/// Holds an exclusive lock on the unit for the whole recording. Moves any
+/// previous `cases.jsonl` atomically to a sibling `.cases.jsonl.record-backup`
+/// before the first run, so an interrupted run (even SIGKILL) never loses the
+/// previous bytes; a stale backup makes the next run refuse until restored.
+/// Deletes `cases.jsonl` before EACH run and requires the recorder to recreate
+/// it, within a run budget (`timeout_budget_ns`); a timeout kills the
+/// recorder's process group. Both runs must write strict UTF-8, parse as
+/// cases, and be byte-identical. Only then is the backup removed and
+/// `recorded:`/`stable:` printed; any failure prints a reason on stderr,
+/// restores the previous file byte-for-byte (or removes the partial new one)
+/// and exits 1.
+fn record_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
     let original_dir = copyplan.at(unit, "original")
     let program = ""
     let recorder_args: Vec<str> = []
@@ -539,125 +896,99 @@ fn record_command(unit: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.St
         std.sys.Stdio.eprintln("record: no recorder in $original_dir (looked for record.mjs, record.py, record.go, record.sh)")
         return .Ok(false)
     }
-    let cases_path = copyplan.at(unit, "cases.jsonl")
-    let had_previous = exists_result(cases_path)?
-    let previous_bytes: Vec<u8> = if had_previous {
-        match read_bytes_result(cases_path) {
-            .Ok(bytes) => bytes,
-            .Err(message) => {
-                std.sys.Stdio.eprintln("record: $message")
-                return .Ok(false)
-            },
+    let lock_path = copyplan.at(unit, ".cases.jsonl.record-lock")
+    let lock_fd = match acquire_record_lock(lock_path) {
+        .Ok(fd) => fd,
+        .Err(message) => {
+            std.sys.Stdio.eprintln("record: $message")
+            return .Ok(false)
+        },
+    }
+    let result = record_locked(unit, program, recorder_args)
+    release_record_lock(lock_path, move lock_fd)
+    result
+}
+
+/// Counts from a `blood test` summary line: how many tests ran and how many
+/// were skipped.
+@derive(Copy, Eq, Show)
+pub struct TestCounts {
+    pub executed: u64
+    pub skipped: u64
+}
+
+/// Parse the `executed=` and `skipped=` fields of one summary line, or `.None`
+/// when the line lacks either field.
+fn counts_from_summary_line(line: str) -> Option<TestCounts> {
+    let executed: Option<u64> = .None
+    let skipped: Option<u64> = .None
+    for token in std.text.split_whitespace(line) {
+        let parts = std.text.split(token, "=")
+        if parts.len() == 2 {
+            let key = parts.get(0) ?? ""
+            let value = parts.get(1) ?? ""
+            if key == "executed" {
+                if parse_u64_option(value) is .Some(n) {
+                    executed = .Some(n)
+                }
+            } else if key == "skipped" {
+                if parse_u64_option(value) is .Some(n) {
+                    skipped = .Some(n)
+                }
+            }
         }
-    } else {
-        []
     }
-    let previous_text = if had_previous {
-        std.text.from_utf8_lossy(previous_bytes)
-    } else {
-        ""
-    }
-
-    // Run 1: cases.jsonl is deleted first and must be recreated.
-    remove_path_result(cases_path)?
-    let first_cmd = command_in(program, recorder_args, unit)
-    match run_result(first_cmd) {
-        .Err(message) => {
-            std.sys.Stdio.eprintln("record: $message")
-            record_restore(cases_path, had_previous, previous_bytes)?
-            return .Ok(false)
-        },
-        .Ok(first) => {
-            if exit_code(first.status) != 0 {
-                print_child(first.stdout, first.stderr)?
-                std.sys.Stdio.eprintln("record: recorder failed")
-                record_restore(cases_path, had_previous, previous_bytes)?
-                return .Ok(false)
+    match executed {
+        .Some(e) => {
+            match skipped {
+                .Some(s) => .Some(TestCounts { executed: e, skipped: s }),
+                .None => .None,
             }
         },
+        .None => .None,
     }
-    if !exists_result(cases_path)? {
-        std.sys.Stdio.eprintln("record: missing $cases_path")
-        record_restore(cases_path, had_previous, previous_bytes)?
-        return .Ok(false)
-    }
-    let first_bytes = match read_bytes_result(cases_path) {
-        .Ok(bytes) => bytes,
-        .Err(message) => {
-            std.sys.Stdio.eprintln("record: $message")
-            record_restore(cases_path, had_previous, previous_bytes)?
-            return .Ok(false)
-        },
-    }
+}
 
-    // Run 2: delete run 1's output first and require the recorder to recreate.
-    remove_path_result(cases_path)?
-    let second_cmd = command_in(program, recorder_args, unit)
-    match run_result(second_cmd) {
-        .Err(message) => {
-            std.sys.Stdio.eprintln("record: $message")
-            record_restore(cases_path, had_previous, previous_bytes)?
-            return .Ok(false)
-        },
-        .Ok(second) => {
-            if exit_code(second.status) != 0 {
-                print_child(second.stdout, second.stderr)?
-                std.sys.Stdio.eprintln("record: recorder failed")
-                record_restore(cases_path, had_previous, previous_bytes)?
-                return .Ok(false)
+/// Find the `blood test` final summary line in captured output and return its
+/// `executed` and `skipped` counts. Blood 0.0.30 prints
+/// `ok listed=N picked=N executed=N passed=N failed=N skipped=N refused=N`
+/// on stdout when the run passes (including when every test was skipped or
+/// refused) and the same fields without `ok ` on stderr when the run fails or
+/// refuses to run. `.None` when no summary line is present.
+pub fn parse_test_counts(text: str) -> Option<TestCounts> {
+    for line in text.lines() {
+        let trimmed = std.text.trim(line)
+        if trimmed.starts_with("ok listed=") || trimmed.starts_with("listed=") {
+            match counts_from_summary_line(trimmed) {
+                .Some(counts) => return .Some(counts),
+                .None => {},
             }
-        },
+        }
     }
-    if !exists_result(cases_path)? {
-        std.sys.Stdio.eprintln("record: missing $cases_path")
-        record_restore(cases_path, had_previous, previous_bytes)?
-        return .Ok(false)
-    }
-    let second_bytes = match read_bytes_result(cases_path) {
-        .Ok(bytes) => bytes,
-        .Err(message) => {
-            std.sys.Stdio.eprintln("record: $message")
-            record_restore(cases_path, had_previous, previous_bytes)?
-            return .Ok(false)
-        },
-    }
-    let stable = first_bytes == second_bytes
-    let second_text = std.text.from_utf8_lossy(second_bytes)
-    let scan = cases.parse_cases(second_text)
-    let count = scan.ids.len()
-    out_line("recorded: $count cases")?
-    if stable {
-        out_line("stable: yes")?
-    } else {
-        out_line("stable: no")?
-    }
-    if scan.issues.len() > 0 {
-        print_case_issues(cases_path, scan.issues)?
-        record_restore(cases_path, had_previous, previous_bytes)?
-        return .Ok(false)
-    }
-    let report: cases.DiffReport = cases.diff(previous_text, second_text)
-    if had_previous {
-        out_line("changed since previous: ${report.added.len()} added, ${report.removed.len()} removed, ${report.changed.len()} changed")?
-    } else {
-        out_line("previous: none")?
-    }
-    if stable {
-        .Ok(true)
-    } else {
-        record_restore(cases_path, had_previous, previous_bytes)?
-        .Ok(false)
+    .None
+}
+
+/// The summary counts from whichever stream (`stdout` first, then `stderr`)
+/// carries the `blood test` summary line.
+pub fn test_counts_of(stdout: str, stderr: str) -> Option<TestCounts> {
+    match parse_test_counts(stdout) {
+        .Some(counts) => .Some(counts),
+        .None => parse_test_counts(stderr),
     }
 }
 
 /// Coverage, then `blood test`, `blood check` and `blood lint` in `<unit>`.
-/// The unit directory and its package.blood must exist, and `blood` is
-/// preflighted once. A missing cases.jsonl fails coverage unless
-/// `allow_no_cases` (`gate --allow-no-cases`) is set. Coverage and missing
-/// checks stop the gate; child step failures are aggregated (all steps still
-/// run) and each failed step prints its full captured stdout and stderr.
+/// The unit directory and its `package.blood` or `workspace.blood` must exist,
+/// and `blood` is preflighted once (`blood --version` must exit 0, in time).
+/// A missing cases.jsonl fails coverage unless `allow_no_cases`
+/// (`gate --allow-no-cases`) is set. Coverage and missing checks stop the gate;
+/// child step failures are aggregated (all steps still run) and each failed
+/// step prints its full captured stdout and stderr. Each child step has a run
+/// budget (`timeout_budget_ns`); a timeout is `FAIL: blood <step> (timed out)`.
+/// A passing `blood test` must also report `executed > 0` and `skipped == 0`
+/// in its summary, so a skipped or nonexistent test cannot pass the gate.
 /// Every runtime path ends with `gate: pass` or `gate: fail`.
-fn gate_command(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+fn gate_command(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
     let unit_exists = match exists_result(unit) {
         .Ok(found) => found,
         .Err(message) => {
@@ -672,6 +1003,7 @@ fn gate_command(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { st
         return .Ok(false)
     }
     let manifest = copyplan.at(unit, "package.blood")
+    let workspace_manifest = copyplan.at(unit, "workspace.blood")
     let manifest_exists = match exists_result(manifest) {
         .Ok(found) => found,
         .Err(message) => {
@@ -680,20 +1012,49 @@ fn gate_command(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { st
             return .Ok(false)
         },
     }
-    if !manifest_exists {
+    let workspace_exists = if manifest_exists {
+        true
+    } else {
+        match exists_result(workspace_manifest) {
+            .Ok(found) => found,
+            .Err(message) => {
+                out_line("gate: $message")?
+                out_line("gate: fail")?
+                return .Ok(false)
+            },
+        }
+    }
+    if !workspace_exists {
         out_line("gate: missing $manifest")?
         out_line("gate: fail")?
         return .Ok(false)
     }
+    let budget_ns = timeout_budget_ns()
     let version_args: Vec<str> = ["--version"]
     let preflight = command_in("blood", version_args, unit)
-    match run_result(preflight) {
-        .Ok(_out) => {},
-        .Err(message) => {
-            out_line("gate: blood unavailable ($message)")?
-            out_line("gate: fail")?
-            return .Ok(false)
+    std.sys.timeout(mut preflight, budget_ns)
+    let preflight_ok = match run_with_budget(preflight) {
+        .Ok(out) => {
+            let code = exit_code(out.status)
+            if code == 0 {
+                true
+            } else {
+                out_line("gate: blood unavailable (blood --version exit $code)")?
+                false
+            }
         },
+        .Err(.TimedOut) => {
+            out_line("gate: blood unavailable (blood --version timed out)")?
+            false
+        },
+        .Err(.Spawn { text }) => {
+            out_line("gate: blood unavailable ($text)")?
+            false
+        },
+    }
+    if !preflight_ok {
+        out_line("gate: fail")?
+        return .Ok(false)
     }
     let coverage_ok = match coverage_run(unit, allow_no_cases) {
         .Ok(ok) => ok,
@@ -712,20 +1073,42 @@ fn gate_command(unit: str, allow_no_cases: bool) -> Result<bool, str> needs { st
     for step in steps {
         let step_args: Vec<str> = [step.clone()]
         let cmd = command_in("blood", step_args, unit)
-        match run_result(cmd) {
+        std.sys.timeout(mut cmd, budget_ns)
+        match run_with_budget(cmd) {
             .Ok(out) => {
                 let code = exit_code(out.status)
-                if code == 0 {
-                    out_line("ok: blood $step")?
-                } else {
+                if code != 0 {
                     all_ok = false
                     out_line("FAIL: blood $step (exit $code)")?
                     print_child_blocks(step, out.stdout, out.stderr)?
+                } else if step == "test" {
+                    match test_counts_of(out.stdout, out.stderr) {
+                        .Some(counts) => {
+                            if counts.executed > 0 && counts.skipped == 0 {
+                                out_line("ok: blood $step")?
+                            } else {
+                                all_ok = false
+                                out_line("FAIL: blood test (skipped=${counts.skipped} executed=${counts.executed})")?
+                                print_child_blocks(step, out.stdout, out.stderr)?
+                            }
+                        },
+                        .None => {
+                            all_ok = false
+                            out_line("FAIL: blood test (no summary line)")?
+                            print_child_blocks(step, out.stdout, out.stderr)?
+                        },
+                    }
+                } else {
+                    out_line("ok: blood $step")?
                 }
             },
-            .Err(message) => {
+            .Err(.TimedOut) => {
                 all_ok = false
-                out_line("FAIL: blood $step ($message)")?
+                out_line("FAIL: blood $step (timed out)")?
+            },
+            .Err(.Spawn { text }) => {
+                all_ok = false
+                out_line("FAIL: blood $step ($text)")?
             },
         }
     }

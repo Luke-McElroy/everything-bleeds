@@ -40,8 +40,8 @@ behavior.
   traps, so `arr[i] ?? fallback` becomes `v.get_cloned(i) ?? fallback` (or `.get_view(i)` for a
   read); `.push` → `.push(move x)`; `.length` → `.len()`; `.slice(a, b)` → `.slice(a, b)`;
   `.includes(x)` → `.contains(x)` (or `.get(u64)` → fails `NotFound`). `Map` keeps insertion
-  order → `std.Map`: the order holds until `.remove`; use `mut .shift_remove(K)` when the order
-  reaches output, `mut .remove(K)` when it does not. `Set` → `std.Set<T>`; do not assume
+  order → `std.Map`: the order holds until `.remove`; use `.shift_remove(K)` when the order
+  reaches output, `.remove(K)` when it does not. `Set` → `std.Set<T>`; do not assume
   `items_view()` iterates in insertion order — sort it before output and check the recorded case.
   `Object.keys` puts integer-like keys first in numeric order (`{b:1, 2:1, a:1, 1:1}` →
   `["1","2","b","a"]`): build that order explicitly if it reaches output. `sort` without a

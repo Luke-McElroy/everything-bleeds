@@ -1,7 +1,7 @@
 name: Install Blood
-description: Install pinned Blood 0.0.26 from GitHub Releases with SHA-256 verification, and check clang 16+.
+description: Install pinned Blood 0.0.30 from GitHub Releases with SHA-256 verification, and check clang 16+.
 
-# Pinned release: v0.0.26 (https://github.com/anomalyco/blood/releases/tag/v0.0.26).
+# Pinned release: v0.0.30 (https://github.com/anomalyco/blood/releases/tag/v0.0.30).
 # This action never uses "latest" and never runs `blood update`. To bump the
 # version, change VERSION and the three SHA-256 digests from that release's
 # SHA256SUMS.txt in the same change.
@@ -9,28 +9,28 @@ description: Install pinned Blood 0.0.26 from GitHub Releases with SHA-256 verif
 runs:
   using: composite
   steps:
-    - name: Install Blood 0.0.26 (SHA-256 verified)
+    - name: Install Blood 0.0.30 (SHA-256 verified)
       shell: bash
       run: |
         set -euo pipefail
-        VERSION="0.0.26"
+        VERSION="0.0.30"
         TAG="v$VERSION"
 
-        # Digests from the v0.0.26 release SHA256SUMS.txt, fetched and pinned
-        # 2026-12-29:
-        #   https://github.com/anomalyco/blood/releases/download/v0.0.26/SHA256SUMS.txt
+        # Digests from the v0.0.30 release SHA256SUMS.txt, fetched and pinned
+        # 2027-01-02:
+        #   https://github.com/anomalyco/blood/releases/download/v0.0.30/SHA256SUMS.txt
         case "$(uname -s)-$(uname -m)" in
           Linux-x86_64)
             ASSET="blood-$VERSION-linux-x86_64.tar.gz"
-            SHA256="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+            SHA256="634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
             ;;
           Linux-aarch64)
             ASSET="blood-$VERSION-linux-arm64.tar.gz"
-            SHA256="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
+            SHA256="db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
             ;;
           Darwin-arm64)
             ASSET="blood-$VERSION-macos-arm64.tar.gz"
-            SHA256="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
+            SHA256="302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
             ;;
           *)
             echo "::error::install-blood: no prebuilt Blood $VERSION archive for $(uname -s) $(uname -m) (supported: Linux x86_64/arm64, macOS arm64; Intel macOS is cross-compile only)" >&2
@@ -68,13 +68,16 @@ runs:
         echo "SHA-256 ok: $ASSET $actual"
 
         # Reject absolute paths and parent-directory segments before extracting.
-        if tar -tzf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+        # Write the listing to a file first: `tar -tzf ... | grep` can trip
+        # `set -o pipefail` when grep closes the pipe early (SIGPIPE on tar).
+        tar -tzf "$archive" > "$work/list.txt"
+        if grep -Eq '(^/|(^|/)\.\.(/|$))' "$work/list.txt"; then
           echo "::error::install-blood: $ASSET contains an unsafe archive member" >&2
           exit 1
         fi
 
         # Unpack into a staging directory under the toolchain root, then publish
-        # under ~/.blood/toolchains/v0.0.26 with the same layout as the Blood
+        # under ~/.blood/toolchains/$TAG with the same layout as the Blood
         # installer (blood and std-store/ side by side, bin/blood -> default/blood).
         root="$HOME/.blood"
         mkdir -p "$root/toolchains" "$root/bin"

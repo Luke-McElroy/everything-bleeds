@@ -10,7 +10,7 @@
 
 <p align="center">
 <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
-<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood_tested-0.0.26-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Tested with Blood 0.0.26"></a>
+<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood_tested-0.0.30-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Tested with Blood 0.0.30"></a>
 <a href="https://github.com/Luke-McElroy/everything-bleeds/stargazers"><img src="https://img.shields.io/github/stars/Luke-McElroy/everything-bleeds?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="https://github.com/Luke-McElroy/everything-bleeds/commits"><img src="https://img.shields.io/github/last-commit/Luke-McElroy/everything-bleeds?style=flat&colorA=111111&colorB=b34a1a" alt="Last commit"></a>
 <img src="https://img.shields.io/badge/status-pre--alpha-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="Pre-alpha">
@@ -54,7 +54,7 @@ Install Everything Bleeds in this project. Clone https://github.com/Luke-McElroy
 **Port one unit**
 
 ```text
-Use Everything Bleeds to rewrite <file or function> in Blood. Record the original's behavior first (cases.jsonl), port it to .blood, and don't stop until `./everything-bleeds gate <unit-dir>` passes. Keep the original's error wording. Show me the plan before you port.
+Use Everything Bleeds to rewrite <file or function> in Blood. Record the original's behavior first (cases.jsonl), port it to .blood, and don't stop until `everything-bleeds gate <unit-dir>` passes (if `everything-bleeds` isn't on PATH yet, build it from the Everything Bleeds checkout with `blood build -o everything-bleeds .` there and use that binary). Keep the original's error wording. Show me the plan before you port.
 ```
 
 <a id="port-a-whole-app"></a>
@@ -70,7 +70,7 @@ Use Everything Bleeds to rewrite <app> in Blood, one unit at a time. Read skills
 **Start a new app in Blood**
 
 ```text
-Use Everything Bleeds to build <tool> as a new Blood CLI, spec first. Read skills/everything-bleeds/new-app.md, write the cases you will test against, and get my approval on them before you write code. Then gate it.
+Use Everything Bleeds to build <tool> as a new Blood CLI, spec first. Read skills/everything-bleeds/new-app.md, write the cases you will test against, and get my approval on them before you write code. Then run the new-app checks: `blood test`, `blood check`, `blood lint`, and `spec/replay.sh`.
 ```
 
 <a id="is-it-worth-porting"></a>

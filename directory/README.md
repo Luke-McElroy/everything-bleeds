@@ -18,7 +18,7 @@ Ask your agent one of these:
 
 - "Move this function to Blood and check it against what the original returns."
 - "Rewrite this app in Blood one piece at a time, starting with the unit that matters most."
-- "Start a new Blood app from this idea and record the user-facing behavior as you go."
+- "Start a new Blood app from this idea spec-first: record the user-facing cases and get my approval before writing the app."
 
 If a piece would not be better in Blood, the answer is to keep the original.
 

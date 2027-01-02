@@ -9,7 +9,7 @@ the Blood tests named after each case id are the gate.
 ## Constructs
 
 - **Paths and calls**: `::` becomes `.` everywhere — `u64::MAX` → `std.u64.MAX`,
-  `std::num::parse_u64` → `std.num.parse_u64`, `MyError::BadInput` → `MyError.BadInput`, and
+  `str::parse::<u64>()` → `std.num.parse_u64(s)?`, `MyError::BadInput` → `MyError.BadInput`, and
   `Vec::new()` → `[]` or `Vec.new<T>()`; `Map::new()` → `Map.new<K, V>()`. `String::from("x")` is
   just `"x"` (a `str` literal). Field access and method calls keep `.`.
 - **Bindings and mutation**: no `let mut`: `let mut i = 0` → `let i: u64 = 0` (`i += 1` still
@@ -39,7 +39,7 @@ the Blood tests named after each case id are the gate.
   Blood card; `Option.map` is, taking `move` and allowed to fail); `Entry` API → `.lookup` /
   `.insert` / `.contains`.
 - **Errors**: `fn f() -> Result<T, E>` → `fn f(...) -> T fails { E }`; `Err(MyError::BadInput)` →
-  `fail .BadInput` or `fail MyError.BadInput`. `needs { S }` and `fails { E }` go after the return
+  `fail .BadInput`. `needs { S }` and `fails { E }` go after the return
   type: `fn f(x: T) -> U needs { S } fails { E }`. File I/O is `std.sys.Fs` (in `Host`,
   `needs { std.sys.Fs }`); `impl Display`/`impl Error` → a `.message` function returning the text
   the recorded `Err` prints, word for word. `blood test` prints failures with that text; tests
@@ -60,7 +60,9 @@ the Blood tests named after each case id are the gate.
   `push_i64`.
 - **Printing and macros**: `println!`/`print!` → `std.sys.Stdio.write_out(s)?` inside
   `provide { std.sys.Host }` (or return the string from the unit and print in `main`);
-  `eprintln!`/`dbg!` → `dbg(expr)`; `format!` → `"hi $name (${u.age + 1})"`; `vec![]` → `[]`;
+  `eprintln!` → `std.sys.Stdio.eprintln(s)` on a function with `needs { std.sys.Stdio } fails {
+  std.sys.IoError }` (inside `provide { std.sys.Host }`); `dbg!` (debug-only) → a temporary
+  `dbg(expr)` removed before the gate; `format!` → `"hi $name (${u.age + 1})"`; `vec![]` → `[]`;
   `panic!`/`unreachable!` → `fail .Variant` whose message is the recorded text (or let it trap —
   decide from the recorded case); `assert!`/`assert_eq!` → `assert`. Building text in a `String` →
   `std.bytes.Bytes` (`push_str`, `push_u64`, `.to_str()?`).

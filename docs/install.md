@@ -18,16 +18,48 @@ skill shipped with the toolchain.
 Blood code (set `$BLOOD_CC` if it is not on `PATH`). Intel macOS is cross-compile only.
 Windows is experimental.
 
-### Recommended: the installer
+### Recommended: the pinned manual install
 
-Check the [latest release](https://github.com/anomalyco/blood/releases) for a matching archive,
-then download, read and run the installer script. It verifies SHA-256 and installs `blood` and
-its precompiled `std-store` into `~/.blood`:
+This is the Blood skill's pinned manual install for `v0.0.30`. It downloads the archive for your
+host from [the v0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30), verifies
+it against the release's `SHA256SUMS.txt`, and publishes `blood` and its precompiled `std-store`
+side by side under `~/.blood/toolchains/v0.0.30` (the layout `blood update` and `blood toolchain`
+manage):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o install.sh
-# read install.sh, then:
-sh install.sh
+(
+  set -eu
+  ver=0.0.30
+  case "$(uname -sm)" in
+    "Darwin arm64") host=macos-arm64 ;;
+    "Linux x86_64") host=linux-x86_64 ;;
+    "Linux aarch64") host=linux-arm64 ;;
+    *) echo "no prebuilt blood $ver for $(uname -sm)" >&2; exit 1 ;;
+  esac
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  archive="blood-$ver-$host.tar.gz"
+  base="https://github.com/anomalyco/blood/releases/download/v$ver"
+  curl -fsSL "$base/$archive" -o "$tmp/$archive" || exit 1
+  curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt" || exit 1
+  (
+    cd -- "$tmp" || exit 1
+    grep "  $archive\$" SHA256SUMS.txt > archive.sha256 || exit 1
+    if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256 || exit 1
+    else shasum -a 256 -c archive.sha256 || exit 1; fi
+  ) || exit 1
+  mkdir -m 0755 "$tmp/install" || exit 1
+  tar -xzf "$tmp/$archive" -C "$tmp/install" || exit 1
+  if [ ! -x "$tmp/install/blood" ] || [ ! -s "$tmp/install/std-store/sysroot.k2" ]; then
+    echo "expected blood and its standard library at the archive root" >&2; exit 1
+  fi
+  mkdir -p "$HOME/.blood/toolchains" "$HOME/.blood/bin" || exit 1
+  rm -rf "$HOME/.blood/toolchains/v$ver" || exit 1
+  mv "$tmp/install" "$HOME/.blood/toolchains/v$ver" || exit 1
+  ln -sfn "toolchains/v$ver" "$HOME/.blood/default"
+  ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+  [ ! -f "$HOME/.blood/toolchains/v$ver/blood-dev" ] || ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+)
 export PATH="$HOME/.blood/bin:$PATH"
 blood --version
 ```
@@ -184,8 +216,8 @@ each gate is one command; the `blood` verbs remain the fallback:
 
 ```sh
 blood build -o everything-bleeds .
-./everything-bleeds gate .                 # root package: coverage + test + check + lint
-./everything-bleeds gate examples/hello    # worked example
+./everything-bleeds gate --allow-no-cases .  # root package: coverage: skipped (no cases.jsonl) + test + check + lint
+./everything-bleeds gate examples/hello      # worked example
 # fallback, same checks:
 blood test && blood check && blood lint
 cd examples/hello

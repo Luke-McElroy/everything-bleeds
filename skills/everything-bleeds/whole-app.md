@@ -293,8 +293,8 @@ to run it.
    the entry, what it is and the case that could cover it; the user decides item by item. Never
    mark several as accepted with one blanket answer to a question they did not see.
 5. Never edit `blood/<unit>/original/` copies or the original app to make the port's job easier;
-   the original is the reference as it was. Never hand-edit `cases.jsonl` or `spec/approved.json`:
-   the recorders and the user's approval are the only ways they change.
+   the original is the reference as it was. Never hand-edit `cases.jsonl`: running the recorder is
+   the only way it changes.
 6. Never record personal data or secrets: made-up values, addresses at `example.com`.
 7. A claim informs and never locks: renew it at each checkpoint; it lapses after two hours
    unrenewed and another session may take the unit and says so in the map.

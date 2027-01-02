@@ -136,9 +136,9 @@ Blood tests named after each case id are the gate.
 ## Recording
 
 - The recorder is a small Go program that lives *in the original* (e.g. `original/record.go` in the
-  original module, run with `go run ./original/record`; it is never part of the Blood package). It
-  calls the unit for each input, recovers panics, and writes one JSON line per case to
-  `cases.jsonl`, same shape as `examples/hello/original/record.mjs`:
+  original module, run from the unit root with `go run original/record.go`; it is never part of the
+  Blood package). It calls the unit for each input, recovers panics, and writes one JSON line per
+  case to `cases.jsonl`, same shape as `examples/hello/original/record.mjs`:
 
   ```json
   {"id":"05","fn":"page_window","args":[10,0,3],"error":"page must be >= 1","note":"..."}
@@ -146,7 +146,7 @@ Blood tests named after each case id are the gate.
   ```
 
   `encoding/json` writes the line, so escaping is Go's own. Run it with the Go toolchain (`go run
-  ./original/record`) **before** writing the port. Never edit `cases.jsonl` by hand; to add a case,
+  original/record.go`) **before** writing the port. Never edit `cases.jsonl` by hand; to add a case,
   add its input and run the recorder again.
 - Go's table-driven tests are a good source of inputs: copy their tables into the `inputs` list.
 - What to record: every branch, each non-nil error with its exact text, each panic via `recover()`

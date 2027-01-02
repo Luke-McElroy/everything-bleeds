@@ -37,7 +37,7 @@ declares.
   be written out if a case returns it.
 - **Collections**: `list` → `Vec<T>` (index traps on both sides; `.get_cloned(i)` → `Option<T>`
   where the original checks bounds or `in`; `.append` → `.push(move x)`); `dict` keeps insertion
-  order → `std.Map<K, V>` (same order until `.remove`; use `mut .shift_remove(K)` when order
+  order → `std.Map<K, V>` (same order until `.remove`; use `.shift_remove(K)` when order
   reaches output; `d[k]` raising `KeyError` → `.get(k)?` which fails `NotFound`, `d.get(k)` →
   `.lookup(k)`); `set` → `std.Set<T>` (no iteration order: sort `items_view()` before output);
   `tuple` of fixed shape → a struct, homogeneous pair/list → `Vec<T>`; `bytes`/`bytearray` →

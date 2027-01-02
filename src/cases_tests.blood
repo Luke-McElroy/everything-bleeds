@@ -248,3 +248,99 @@ test "diff sorts changed ids and ignores lines without an id" {
 "#
     assert diff(old_text, new_text) == DiffReport { added: [], removed: [], changed: ["03", "09", "12"] }
 }
+
+test "test_ids skips char literals before real tests" {
+    let quote_char = r#"let q = '"'
+test "case 03: after quote char" {}
+"#
+    assert test_ids_of(quote_char) == ["03"]
+    let escapes = r#"let a = '\''
+let b = '\\'
+let n = '\n'
+let u = '\u{e9}'
+let w = 'é'
+test "case 04: after escapes" {}
+"#
+    assert test_ids_of(escapes) == ["04"]
+}
+
+test "test_ids reads raw-string test names" {
+    let raw = r##"test r"case 05: raw" {}
+test r#"case 06: hashed"# {}
+"##
+    assert test_ids_of(raw) == ["05", "06"]
+    let decoy = r##"let s = r#"test "case 01: decoy" {}"#
+test r"case 02: real" {}
+"##
+    assert test_ids_of(decoy) == ["02"]
+}
+
+test "test_ids reads triple-quoted test names" {
+    let plain = r#"test """
+case 07: triple
+""" {}
+"#
+    assert test_ids_of(plain) == ["07"]
+    let indented = r#"test """
+    case 08: indented
+    """
+{}
+"#
+    assert test_ids_of(indented) == ["08"]
+    let raw_triple = r##"test r"""
+case 09: raw triple
+""" {}
+"##
+    assert test_ids_of(raw_triple) == ["09"]
+    let decoy = r#"let s = """
+test "case 01: decoy" {}
+"""
+test """
+case 10: after decoy
+"""
+{}
+"#
+    assert test_ids_of(decoy) == ["10"]
+}
+
+test "case_id rejects digits that run into a word character" {
+    assert test_ids_of("test \"case 1b: letter suffix\" {}").len() == 0
+    assert test_ids_of("test \"case 12x\" {}").len() == 0
+    assert test_ids_of("test \"case 1_0\" {}").len() == 0
+    assert test_ids_of("test \"case 01: valid\" {}") == ["01"]
+    assert test_ids_of("test \"case 01\" {}") == ["01"]
+    assert test_ids_of("test \"case 02-\" {}") == ["02"]
+}
+
+test "case 1b does not cover recorded case 1" {
+    let cases = parse_cases("{\"id\":\"1\"}\n")
+    let test_scan = scan_tests("test \"case 1b: not case 1\" {}")
+    assert test_scan.ids.len() == 0
+    assert missing(cases.ids, test_scan.ids) == ["1"]
+}
+
+test "parse_cases rejects non-digit ids" {
+    let got = parse_cases("{\"id\":\"1b\"}\n{\"id\":\"01\"}\n")
+    assert got.ids == ["01"]
+    assert got.issues == [CaseIssue { line: 1, kind: .MalformedLine, id: "" }]
+    assert id_of_line(r#"{"id":"1b"}"#).is_none()
+    assert (id_of_line(r#"{"id":"1"}"#) ?? "") == "1"
+    assert (id_of_line(r#"{"id":"01"}"#) ?? "") == "01"
+}
+
+test "id_of_line rejects escaped ids and escaped keys" {
+    assert id_of_line(r#"{"id":"0\u0031"}"#).is_none()
+    assert id_of_line(r#"{"\u0069d":"01"}"#).is_none()
+    assert id_of_line(r#"{"\u0069d":"01","id":"02"}"#).is_none()
+    assert id_of_line(r#"{"id\u0000":"01"}"#).is_none()
+}
+
+test "parse_cases strips a leading UTF-8 BOM" {
+    let bom = std.text.from_utf8(b"\xEF\xBB\xBF")?
+    let text = "${bom}{\"id\":\"01\",\"v\":1}\n{\"id\":\"02\",\"v\":2}\n"
+    let got = parse_cases(text)
+    assert got.ids == ["01", "02"]
+    assert got.issues.len() == 0
+    assert diff(text, text) == DiffReport { added: [], removed: [], changed: [] }
+    assert parse_cases("${bom}") == CaseScan { ids: [], issues: [CaseIssue { line: 0, kind: .EmptyFile, id: "" }] }
+}

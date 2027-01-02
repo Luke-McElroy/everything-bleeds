@@ -1,0 +1,108 @@
+namespace everything_bleeds
+
+// Unit tests for the CLI's pure helpers: the `blood test` summary parser, the
+// `.blood` source discovery filter and walker, and the timeout budget parser.
+
+test "parse_test_counts reads a passing blood 0.0.30 summary" {
+    let out = "ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0\n"
+    assert parse_test_counts(out) == .Some(TestCounts { executed: 12, skipped: 0 })
+}
+
+test "parse_test_counts reads a passing summary with skipped tests" {
+    let out = "query-v2 test scope=workspace\nskipped probe.case 02: skipped: why\nok listed=0 picked=0 executed=0 passed=0 failed=0 skipped=1 refused=0\n"
+    assert parse_test_counts(out) == .Some(TestCounts { executed: 0, skipped: 1 })
+}
+
+test "parse_test_counts reads a failing run's stderr summary" {
+    let err = "query-v2 test scope=workspace\nprobe.case 02: fail (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in probe:probe.case 02: fail (src/main.blood:4)\n1 != 2\n\n  rerun: blood test 'probe.case 02: fail' --engine native\nlisted=0 picked=2 executed=2 passed=1 failed=1 skipped=0 refused=0\n"
+    assert parse_test_counts(err) == .Some(TestCounts { executed: 2, skipped: 0 })
+}
+
+test "parse_test_counts reads a refused run's summary" {
+    let err = "query-v2 test scope=workspace\nrefused : no matching tests\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    assert parse_test_counts(err) == .Some(TestCounts { executed: 0, skipped: 0 })
+}
+
+test "parse_test_counts is none without a summary line" {
+    assert parse_test_counts("").is_none()
+    assert parse_test_counts("executed=2 skipped=0\n").is_none()
+    assert parse_test_counts("ok listed=0 picked=2\n").is_none()
+    assert parse_test_counts("listed=0 picked=2 executed=x skipped=0\n").is_none()
+}
+
+test "test_counts_of looks at stdout then stderr" {
+    let out = "ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0\n"
+    let err = "listed=0 picked=2 executed=2 passed=1 failed=1 skipped=0 refused=0\n"
+    assert test_counts_of(out, "") == .Some(TestCounts { executed: 12, skipped: 0 })
+    assert test_counts_of("", err) == .Some(TestCounts { executed: 2, skipped: 0 })
+    assert test_counts_of("noise", "noise").is_none()
+}
+
+test "parse_u64_option accepts digits only" {
+    assert parse_u64_option("600") == .Some(600)
+    assert parse_u64_option("0") == .Some(0)
+    assert parse_u64_option("").is_none()
+    assert parse_u64_option("12s").is_none()
+    assert parse_u64_option("-3").is_none()
+    assert parse_u64_option(" 3").is_none()
+}
+
+test "blood source filter accepts visible .blood files only" {
+    assert is_blood_source("main.blood")
+    assert is_blood_source("x_tests.blood")
+    assert !is_blood_source("main.blood.bak")
+    assert !is_blood_source("cases.jsonl")
+    assert !is_blood_source(".hidden.blood")
+    assert !is_blood_source("script.sh")
+    assert !is_blood_source("")
+}
+
+test "scanned directory filter skips hidden directories" {
+    assert is_scanned_dir("src")
+    assert is_scanned_dir("tests")
+    assert !is_scanned_dir(".blood")
+    assert !is_scanned_dir(".git")
+    assert !is_scanned_dir(".")
+}
+
+test "blood_sources_in walks visible dirs and every .blood file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("unit/src/sub")?
+        std.sys.Fs.make_dir_all("unit/tests")?
+        std.sys.Fs.make_dir_all("unit/other")?
+        std.sys.Fs.make_dir_all("unit/.hidden")?
+        std.sys.Fs.make_dir_all("unit/.blood")?
+        std.sys.Fs.write("unit/foo.blood", b"x")?
+        std.sys.Fs.write("unit/src/main.blood", b"x")?
+        std.sys.Fs.write("unit/src/x_tests.blood", b"x")?
+        std.sys.Fs.write("unit/src/sub/x.blood", b"x")?
+        std.sys.Fs.write("unit/src/data.txt", b"x")?
+        std.sys.Fs.write("unit/src/.dot_tests.blood", b"x")?
+        std.sys.Fs.write("unit/tests/y.blood", b"x")?
+        std.sys.Fs.write("unit/other/a.blood", b"x")?
+        std.sys.Fs.write("unit/.hidden/h.blood", b"x")?
+        std.sys.Fs.write("unit/.blood/b.blood", b"x")?
+        let got = match blood_sources_in("unit") {
+            .Ok(list) => list,
+            .Err(_) => [],
+        }
+        assert got == [
+            "foo.blood",
+            "other/a.blood",
+            "src/main.blood",
+            "src/sub/x.blood",
+            "src/x_tests.blood",
+            "tests/y.blood",
+        ]
+    }
+}
+
+test "blood_sources_in of a unit with no sources is empty" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("empty/src")?
+        match blood_sources_in("empty") {
+            .Ok(list) => assert list.len() == 0,
+            .Err(_) => assert false,
+        }
+    }
+}

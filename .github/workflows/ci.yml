@@ -14,33 +14,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  policy-diff:
-    name: policy-diff
-    # PR-only: the policy gates changes proposed to main from branches/forks.
-    # Pushes to main are already merged, human-owned content (including the
-    # workflows, scripts and AGENTS.md that the policy forbids in a PR), so
-    # running it on push would always fail on an infrastructure commit.
-    # Required-check semantics are unchanged: branch protection only evaluates
-    # required checks on pull requests.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check PR change policy
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          bash scripts/check-pr-policy.sh "$PR_BASE_SHA"
-
+  # The change-policy check (`policy-diff`) lives in `.github/workflows/policy.yml`
+  # and runs on `pull_request_target` so it executes the BASE revision's
+  # `scripts/check-pr-policy.sh`, never PR-head code. The jobs below run on
+  # `pull_request` with the checkout's `persist-credentials: false`; a PR cannot
+  # alter this workflow, `.github/actions/install-blood`, `scripts/` or
+  # `AGENTS.md` (base-run `policy-diff` rejects those paths), so these checks
+  # cannot be spoofed by the PR they judge.
   gate:
     name: gate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -61,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.30
         uses: ./.github/actions/install-blood
 
       - name: Build everything-bleeds
@@ -92,7 +72,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.30
         uses: ./.github/actions/install-blood
 
       - name: Build everything-bleeds
@@ -113,7 +93,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.30
         uses: ./.github/actions/install-blood
 
       - name: Build everything-bleeds

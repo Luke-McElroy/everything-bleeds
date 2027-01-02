@@ -1,0 +1,62 @@
+name: Policy
+
+# The change-policy gate for pull requests. It runs on `pull_request_target`
+# (base-repository context, base token) so the BASE revision's
+# `scripts/check-pr-policy.sh` executes; a PR can therefore never rewrite the
+# policy that judges it, even if it edits `scripts/` or `.github/workflows/`.
+#
+# SECURITY: the checked-out base revision is the only trusted code. The PR head
+# is fetched read-only for its commit graph and is NEVER checked out, sourced
+# or executed. Do not add a step that runs anything from the fetched head.
+#
+# The job id and `name:` stay exactly `policy-diff` so the required status
+# check context on `main` is unchanged.
+
+on:
+  pull_request_target:
+    branches: [main]
+
+# No default permissions: every job asks for exactly what it reads.
+permissions: {}
+
+concurrency:
+  group: policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  policy-diff:
+    name: policy-diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout base revision (trusted policy code)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR head read-only (never checked out or executed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags origin "+${HEAD_SHA}:refs/remotes/pr/head"
+          fetched="$(git rev-parse refs/remotes/pr/head)"
+          if [ "$fetched" != "$HEAD_SHA" ]; then
+            echo "::error::policy: fetched PR head $fetched != event head $HEAD_SHA" >&2
+            exit 1
+          fi
+
+      - name: Check PR change policy (base code, base...head)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bash ./scripts/check-pr-policy.sh "$BASE_SHA" "$HEAD_SHA"

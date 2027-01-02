@@ -36,6 +36,42 @@ priv fn has(xs: [str], want: str) -> bool {
     found
 }
 
+/// Whether `s` is non-empty and every byte is an ASCII decimal digit.
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        if !is_digit(s.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Whether `s` contains a backslash byte.
+priv fn contains_backslash(s: str) -> bool {
+    let found: bool = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 92 {
+            found = true
+        }
+        i += 1
+    }
+    found
+}
+
+/// `text` without a leading UTF-8 byte order mark (`EF BB BF`), if present.
+priv fn strip_bom(text: str) -> str {
+    if text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 {
+        return text[3..].clone()
+    }
+    text.clone()
+}
+
 /// An issue found while strictly parsing a cases file. `line` is 1-based and
 /// `0` only for the file-level `EmptyFile` issue.
 @derive(Copy, Eq, Show)
@@ -305,6 +341,11 @@ pub fn id_of_line(line: str) -> Option<str> {
                 .None => return .None,
             }
             let key = line[i + 1..key_end - 1].clone()
+            // Any escape in a key (such as "\u0069d" for "id") is rejected
+            // rather than decoded, so an escaped key can never alias "id".
+            if contains_backslash(key) {
+                return .None
+            }
             i = skip_ws(line, key_end)
             if i >= n || line.byte(i) != 58 {
                 return .None
@@ -319,8 +360,10 @@ pub fn id_of_line(line: str) -> Option<str> {
                     .Some(e) => e,
                     .None => return .None,
                 }
+                // An id is non-empty ASCII digits only: "01".."12" are case
+                // ids, while "1b" or an escaped value like "0\u0031" are not.
                 let value = line[i + 1..val_end - 1].clone()
-                if value.is_empty() {
+                if !all_digits(value) {
                     return .None
                 }
                 id = value
@@ -364,26 +407,30 @@ pub fn id_of_line(line: str) -> Option<str> {
 }
 
 /// Strictly parse cases.jsonl text: every line must be a JSON object with
-/// exactly one valid string `"id"`. Duplicate ids are issues, not extra ids.
-/// An empty or whitespace-only file is an `EmptyFile` issue.
+/// exactly one valid string `"id"` of ASCII digits. Duplicate ids are issues,
+/// not extra ids. A single leading UTF-8 BOM is ignored. An empty or
+/// whitespace-only file is an `EmptyFile` issue.
 pub fn parse_cases(text: str) -> CaseScan {
     let ids: Vec<str> = []
     let issues: Vec<CaseIssue> = []
-    if text.trim().is_empty() {
+    let body = strip_bom(text)
+    if body.trim().is_empty() {
         issues.push(CaseIssue { line: 0, kind: .EmptyFile, id: "" })
         return CaseScan { ids, issues }
     }
+    let seen = Map.new<str, bool>()
     let lineno: u64 = 0
-    for line in text.lines() {
+    for line in body.lines() {
         lineno += 1
         match id_of_line(line) {
             .None => {
                 issues.push(CaseIssue { line: lineno, kind: .MalformedLine, id: "" })
             },
             .Some(id) => {
-                if has(ids, id) {
+                if seen.lookup(id) is .Some(_present) {
                     issues.push(CaseIssue { line: lineno, kind: .DuplicateId, id: id.clone() })
                 } else {
+                    seen.insert(id.clone(), true)
                     ids.push(id)
                 }
             },
@@ -393,7 +440,9 @@ pub fn parse_cases(text: str) -> CaseScan {
 }
 
 /// The case id a test name starts with (`"case NN..."`), or `.None` when the
-/// name does not start with `case` + space + digits.
+/// name does not start with `case` + space + digits followed by the end of the
+/// name or a non-alphanumeric separator. The digits must not run into a word
+/// character: `case 1b` does not name case `1`.
 priv fn case_id_from_name(name: str) -> Option<str> {
     let prefix = "case "
     if !name.starts_with(prefix) {
@@ -405,6 +454,9 @@ priv fn case_id_from_name(name: str) -> Option<str> {
         end += 1
     }
     if end == start {
+        return .None
+    }
+    if end < name.len() && is_ident_continue(name.byte(end)) {
         return .None
     }
     .Some(name[start..end].clone())
@@ -439,23 +491,41 @@ priv fn skip_space_and_comments(s: str, pos: u64) -> u64 {
     i
 }
 
-/// End offset just past a Blood triple-quoted string starting at `pos`.
-priv fn scan_triple_string(s: str, pos: u64) -> u64 {
-    let n = s.len()
-    let i = pos + 3
-    let done: bool = false
-    while !done && i < n {
-        if i + 2 < n && s.byte(i) == 34 && s.byte(i + 1) == 34 && s.byte(i + 2) == 34 {
-            return i + 3
-        }
-        i += 1
-    }
-    n
+/// A string literal's content span: `start..end` is the content bytes and
+/// `after` is just past the closing delimiter. `triple` marks a `"""` or
+/// `r"""` block, whose name is read from its first non-blank line.
+@derive(Copy)
+struct LiteralSpan {
+    start: u64
+    end: u64
+    after: u64
+    triple: bool
 }
 
-/// End offset just past a Blood raw string `r"..."` or `r#"..."#` starting
-/// at `pos` (`r`), or `.None` when this is not a raw string.
-priv fn scan_raw_string(s: str, pos: u64) -> Option<u64> {
+/// The content span of a Blood triple-quoted string `"""..."""` starting at
+/// `pos`. An unterminated string runs to the end of the text.
+priv fn triple_span(s: str, pos: u64) -> LiteralSpan {
+    let n = s.len()
+    let start = pos + 3
+    let j = start
+    while j < n {
+        if j + 2 < n && s.byte(j) == 34 && s.byte(j + 1) == 34 && s.byte(j + 2) == 34 {
+            return LiteralSpan { start: start, end: j, after: j + 3, triple: true }
+        }
+        j += 1
+    }
+    LiteralSpan { start: start, end: n, after: n, triple: true }
+}
+
+/// End offset just past a Blood triple-quoted string starting at `pos`.
+priv fn scan_triple_string(s: str, pos: u64) -> u64 {
+    triple_span(s, pos).after
+}
+
+/// The content span of a Blood raw string `r"..."`, `r#"..."#`,
+/// `r"""..."""` or `r#"""..."""#` starting at `pos` (`r`), or `.None` when
+/// this is not a raw string.
+priv fn raw_string_span(s: str, pos: u64) -> Option<LiteralSpan> {
     let n = s.len()
     let i = pos + 1
     let hashes: u64 = 0
@@ -467,43 +537,137 @@ priv fn scan_raw_string(s: str, pos: u64) -> Option<u64> {
         return .None
     }
     if i + 2 < n && s.byte(i + 1) == 34 && s.byte(i + 2) == 34 {
-        // r"""...""": scan to a closing triple quote plus hashes.
-        let j = i + 3
+        // r"""...""": content runs to the closing triple quote plus hashes.
+        let start = i + 3
+        let j = start
         while j < n {
-            if j + 2 + hashes < n && s.byte(j) == 34 && s.byte(j + 1) == 34 && s.byte(j + 2) == 34 {
+            if j + 2 < n && s.byte(j) == 34 && s.byte(j + 1) == 34 && s.byte(j + 2) == 34 {
                 let k: u64 = 0
-                while k < hashes && s.byte(j + 3 + k) == 35 {
+                while k < hashes && j + 3 + k < n && s.byte(j + 3 + k) == 35 {
                     k += 1
                 }
                 if k == hashes {
-                    return .Some(j + 3 + hashes)
+                    return .Some(LiteralSpan { start: start, end: j, after: j + 3 + hashes, triple: true })
                 }
             }
             j += 1
         }
         return .None
     }
-    i += 1
-    while i < n {
-        if s.byte(i) == 34 {
-            let j = i + 1
+    let start = i + 1
+    let j = start
+    while j < n {
+        if s.byte(j) == 34 {
             let k: u64 = 0
-            while k < hashes && j + k < n && s.byte(j + k) == 35 {
+            while k < hashes && j + 1 + k < n && s.byte(j + 1 + k) == 35 {
                 k += 1
             }
             if k == hashes {
-                return .Some(j + hashes)
+                return .Some(LiteralSpan { start: start, end: j, after: j + 1 + hashes, triple: false })
             }
         }
+        j += 1
+    }
+    .None
+}
+
+/// End offset just past a Blood raw string `r"..."` or `r#"..."#` starting
+/// at `pos` (`r`), or `.None` when this is not a raw string.
+priv fn scan_raw_string(s: str, pos: u64) -> Option<u64> {
+    match raw_string_span(s, pos) {
+        .Some(span) => .Some(span.after),
+        .None => .None,
+    }
+}
+
+/// End offset just past a Blood char literal (`'a'`, `'"'`, `'\n'`, `'\''`,
+/// `'\\'`, `'\u{e9}'`) starting at `pos` (`'`), or `pos + 1` when no
+/// well-formed one-line literal starts here.
+priv fn scan_char_literal(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    if pos + 1 >= n {
+        return pos + 1
+    }
+    let b = s.byte(pos + 1)
+    if b == 92 {
+        // Backslash escape: one escaped byte or a \u{HEX} scalar.
+        if pos + 2 >= n {
+            return pos + 1
+        }
+        let e = s.byte(pos + 2)
+        if e == 117 {
+            if pos + 3 < n && s.byte(pos + 3) == 123 {
+                let j = pos + 4
+                let done: bool = false
+                while j < n && !done {
+                    let c = s.byte(j)
+                    if c == 125 {
+                        done = true
+                    } else if c == 10 || c == 13 {
+                        return pos + 1
+                    } else {
+                        j += 1
+                    }
+                }
+                if done && j + 1 < n && s.byte(j + 1) == 39 {
+                    return j + 2
+                }
+            }
+            return pos + 1
+        }
+        if e == 10 || e == 13 || e == 39 {
+            return pos + 1
+        }
+        if pos + 3 < n && s.byte(pos + 3) == 39 {
+            return pos + 4
+        }
+        return pos + 1
+    }
+    if b == 39 || b == 10 || b == 13 {
+        return pos + 1
+    }
+    // One scalar value, possibly several UTF-8 bytes.
+    let i = pos + 2
+    while i < n && s.byte(i) >= 128 && s.byte(i) < 192 {
         i += 1
+    }
+    if i < n && s.byte(i) == 39 {
+        return i + 1
+    }
+    pos + 1
+}
+
+/// The name literal of a `test` declaration starting at `pos` (after spaces
+/// and comments): a normal string, a triple-quoted block, or a raw string.
+/// `.None` when no string literal starts here.
+priv fn name_span_at(s: str, pos: u64) -> Option<LiteralSpan> {
+    let n = s.len()
+    if pos >= n {
+        return .None
+    }
+    let b = s.byte(pos)
+    if b == 34 {
+        if pos + 2 < n && s.byte(pos + 1) == 34 && s.byte(pos + 2) == 34 {
+            return .Some(triple_span(s, pos))
+        }
+        return match scan_string(s, pos) {
+            .Some(e) => .Some(LiteralSpan { start: pos + 1, end: e - 1, after: e, triple: false }),
+            .None => .Some(LiteralSpan { start: pos + 1, end: n, after: n, triple: false }),
+        }
+    }
+    if b == 114 && pos + 1 < n && (s.byte(pos + 1) == 34 || s.byte(pos + 1) == 35) {
+        return raw_string_span(s, pos)
     }
     .None
 }
 
 /// Scan Blood test source for real `test "case NN..."` declarations. Comments,
-/// normal strings, triple-quoted strings and raw strings are skipped, so a
-/// `case NN` decoy inside any of them is not counted. A `test` keyword that is
-/// part of a longer identifier is not a declaration.
+/// normal strings, triple-quoted strings, raw strings and char literals are
+/// skipped, so a `case NN` decoy inside any of them is not counted. A `test`
+/// keyword that is part of a longer identifier is not a declaration. A test
+/// name may be a normal string, a raw string (`r"case 01"`, `r#"case 01"#`)
+/// or a triple-quoted block (`"""`); a block's name is read from its first
+/// non-blank line.
 pub fn scan_tests(text: str) -> TestScan {
     let n = text.len()
     let ids: Vec<str> = []
@@ -534,6 +698,8 @@ pub fn scan_tests(text: str) -> TestScan {
                     i += 1
                 },
             }
+        } else if b == 39 {
+            i = scan_char_literal(text, i)
         } else if is_ident_start(b) {
             let start = i
             i += 1
@@ -543,13 +709,18 @@ pub fn scan_tests(text: str) -> TestScan {
             let word = text[start..i].clone()
             if word == "test" {
                 let j = skip_space_and_comments(text, i)
-                if j < n && text.byte(j) == 34 && !(j + 2 < n && text.byte(j + 1) == 34 && text.byte(j + 2) == 34) {
-                    let end = match scan_string(text, j) {
-                        .Some(e) => e,
-                        .None => n,
-                    }
-                    if end > j + 1 {
-                        let name = text[j + 1..end - 1].clone()
+                match name_span_at(text, j) {
+                    .Some(span) => {
+                        let raw_name = if span.end > span.start {
+                            text[span.start..span.end].clone()
+                        } else {
+                            ""
+                        }
+                        let name = if span.triple {
+                            std.text.trim_start(raw_name)
+                        } else {
+                            raw_name.clone()
+                        }
                         match case_id_from_name(name) {
                             .Some(id) => {
                                 if has(ids, id) {
@@ -561,8 +732,9 @@ pub fn scan_tests(text: str) -> TestScan {
                             },
                             .None => {},
                         }
-                    }
-                    i = end
+                        i = span.after
+                    },
+                    .None => {},
                 }
             }
         } else {
@@ -595,10 +767,11 @@ pub struct DiffReport {
 }
 
 /// Index the trimmed line text by id; lines without an id are ignored. When
-/// an id repeats, the last line wins.
+/// an id repeats, the last line wins. A leading UTF-8 BOM is ignored.
 priv fn by_id(text: str) -> Map<str, str> {
     let m = Map.new<str, str>()
-    for line in text.lines() {
+    let body = strip_bom(text)
+    for line in body.lines() {
         if id_of_line(line) is .Some(id) {
             m.insert(id, line.trim().clone())
         }
